@@ -463,7 +463,9 @@ Options:
 
 ## Installation
 
-1) Install [Go 1.27 or newer](https://golang.org/doc/install).
+1) Get Go 1.27 or newer — install it from [go.dev](https://golang.org/doc/install), or just
+run `make setup` after cloning (it finds Go on your PATH, and installs it to
+`~/.local/go` if missing).
 
 2) Build acme-dns-smbind:
 ```

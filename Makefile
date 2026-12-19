@@ -1,11 +1,44 @@
 BINARY := acme-dns
-GO ?= go
 
-.PHONY: all build test vet fmt clean
+# ---------------------------------------------------------------------------
+# Toolchain: use go from PATH; if it is missing, fall back to the local
+# installation under $(PREFIX)/go that 'make setup' provides.
+# ---------------------------------------------------------------------------
+GO_VERSION ?= 1.27.5
+PREFIX     ?= $(HOME)/.local
+LOCAL_GO   := $(PREFIX)/go
+UNAME_M    := $(shell uname -m)
+ifeq ($(UNAME_M),x86_64)
+ARCH       := amd64
+else ifeq ($(UNAME_M),aarch64)
+ARCH       := arm64
+else
+ARCH       := amd64
+endif
+GO_TARBALL := go$(GO_VERSION).linux-$(ARCH).tar.gz
+GO         := $(shell command -v go 2>/dev/null || echo $(LOCAL_GO)/bin/go)
+
+.PHONY: all build setup test vet fmt clean
 
 all: build
 
+# Find a Go toolchain (1.27+) on PATH or in $(LOCAL_GO); install it if missing
+setup:
+	@if command -v go >/dev/null 2>&1; then \
+		echo "Go found on PATH: $$(go version)"; \
+	elif [ -x "$(LOCAL_GO)/bin/go" ]; then \
+		echo "Go found in local prefix: $(LOCAL_GO)/bin/go ($$($(LOCAL_GO)/bin/go version))"; \
+		echo "Add it to PATH:  export PATH=\"$(LOCAL_GO)/bin:\$$PATH\""; \
+	else \
+		echo "Installing Go $(GO_VERSION) ($(ARCH)) to $(LOCAL_GO) ..."; \
+		mkdir -p "$(PREFIX)"; \
+		curl -fsSL "https://go.dev/dl/$(GO_TARBALL)" | tar -xz -C "$(PREFIX)"; \
+		echo "Installed: $$($(LOCAL_GO)/bin/go version)"; \
+		echo "Add it to PATH:  export PATH=\"$(LOCAL_GO)/bin:\$$PATH\""; \
+	fi
+
 build:
+	@test -x "$(GO)" || { echo "Go toolchain not found - run 'make setup' first (or install Go 1.27+)."; exit 1; }
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BINARY) .
 
 test:
@@ -15,7 +48,7 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	gofmt -w .
+	$(GO) fmt -w .
 
 clean:
 	rm -f $(BINARY)
