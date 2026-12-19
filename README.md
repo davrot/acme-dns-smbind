@@ -132,18 +132,35 @@ In this documentation:
 - `your-site.uni-bremen.de` is a site you want to certificate
 - `a097455b` is the free subdomain label a user picks for their site (any unique label works)
 
+**How the university's DNS works:** `uni-bremen.de` is one authoritative, DNSSEC-signed zone,
+served by the university's nameservers (IPv4 `134.102.20.20` / `134.102.200.14`, IPv6
+`2001:638:708:20::20` / `2001:638:708:30c8::14`; DNS-over-TLS on port 853 at
+`ines.zfn.uni-bremen.de`). The "zones" in [smbind](https://smbind.zfn.uni-bremen.de/) —
+including `neuro.uni-bremen.de`, `pip.uni-bremen.de`, etc. — are **permission units inside
+that one zone, not DNS delegations** (they have no NS records). See the university's
+[DNS service page](https://www.uni-bremen.de/dezernat8/basisdienste/weitere-it-dienste/domain-name-service-dns)
+(subdomains of `uni-bremen.de` are free; permanent staff request domains via the
+[domain application form](https://onlinetools.zfn.uni-bremen.de/server/content/onlinetools/domainantrag/domain_antrag.php)).
+
 You need these records, and nothing else:
 
-1. **The acme-dns zone** (in smbind, at `smbind.zfn.uni-bremen.de`):
+1. **A real delegation of the acme-dns zone** (one-off, by the DNS operators — the ZFN team
+   that runs smbind and the `uni-bremen.de` zone):
+   - an `NS` record for `acme.uni-bremen.de` pointing at the acme-dns server
+     (self-delegation, matching `nsname` in the config), **plus a glue `A` record** for that
+     NS name pointing at `198.51.100.1` — both in the `uni-bremen.de` zone
+   - **no `DS` record** for `acme.uni-bremen.de`: the acme-dns server does not sign its zone.
+     An unsigned delegation is a *trust cut-off* (resolvers that validate DNSSEC simply stop
+     validating below it — normal recursion is unaffected); a `DS` record would make the whole
+     delegated zone fail validation. This is the one place in the setup where "less is more".
+2. **The smbind zone** (in smbind, at `smbind.zfn.uni-bremen.de`):
    - create the zone `acme.uni-bremen.de` — this is what the permission checks run against;
      users who need dns-01 must be granted **modify** rights on it
-   - make the zone delegate to the acme-dns server (NS + glue pointing at `198.51.100.1`);
-     smbind creates the delegation when the sub-zone is set up
    - the server itself serves these static records (from the `records` config, see
      [configuration](#configuration)):
      - `A` record for `acme.uni-bremen.de` → `198.51.100.1` (and `AAAA` if using IPv6)
      - `NS` record for `acme.uni-bremen.de`
-2. **For each site that uses dns-01** (in that site's own smbind zone):
+3. **For each site that uses dns-01** (in that site's own smbind zone):
    - one CNAME: `_acme-challenge.your-site.uni-bremen.de. CNAME a097455b.acme.uni-bremen.de.`
    - optionally the CAA record from above
 
@@ -152,8 +169,10 @@ only the challenge TXT for the subdomains it knows. What is not in the code cann
 
 ## Deployment (operator, ZFN)
 
-1) **Create the zone** `acme.uni-bremen.de` in smbind and delegate it to the host that will
-   run acme-dns (see [DNS records to set up](#dns-records-to-set-up)).
+1) **Create the delegation and the smbind zone** (see
+   [DNS records to set up](#dns-records-to-set-up)): ask the DNS operators for the one-off
+   `NS` + glue delegation of `acme.uni-bremen.de` to the acme-dns host (**no DS record**),
+   and create the matching smbind zone for the permission checks.
 
 2) **Give the API host a HARICA certificate** for `acme.uni-bremen.de` — the plain http-01
    flow from the university guide (the host must serve port 80 once, for this one-off
@@ -401,9 +420,18 @@ docker run --rm --name acmedns                 \
 
 ## Testing it out
 
-1) Confirm that DNS lookups for the acme-dns domain work: `dig acme.uni-bremen.de`.
+1) Confirm the delegation exists in the parent zone (query the university's authoritative
+   nameserver directly):
 
-2) Call the `/update` API endpoint to set a test TXT record. Pass a **smbind username** and
+   ```
+   $ dig @134.102.20.20 acme.uni-bremen.de NS
+   $ dig @134.102.20.20 acme.uni-bremen.de A
+   ```
+
+2) Confirm that DNS lookups for the acme-dns domain work through the delegation:
+`dig acme.uni-bremen.de`.
+
+3) Call the `/update` API endpoint to set a test TXT record. Pass a **smbind username** and
 **smbind password** that may modify the zone of the subdomain:
 ```
 $ curl -X POST \
@@ -413,10 +441,14 @@ $ curl -X POST \
   https://acme.uni-bremen.de/update
 ```
 
-3) Perform a DNS lookup to the subdomain to confirm the TXT record is being served:
+4) Perform a DNS lookup to the subdomain **via the public delegation** (no `@server` — this
+   is the path the CA uses):
 ```
-$ dig -t txt @acme.uni-bremen.de a097455b.acme.uni-bremen.de
+$ dig -t txt a097455b.acme.uni-bremen.de
 ```
+
+   (A direct lookup at the server itself — `dig -t txt @<server IP> a097455b.acme.uni-bremen.de`
+   — only proves the server works, not that the delegation is correct.)
 
 ## For other institutions
 
