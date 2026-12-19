@@ -1,25 +1,32 @@
 # acme-dns-smbind
 
-A fork of [acme-dns](https://github.com/joohoi/acme-dns) for ZFN uni-bremen that authenticates
-**every update against smbind zone permissions**. Instead of issuing API keys, the server logs in
-to the configured [smbind](https://smbind.zfn.uni-bremen.de/) instance with the credentials
-presented in each request and accepts the update only if that user is allowed to modify the zone
-of the updated subdomain. There is no registration endpoint and no credential store: the smbind
-user/password *are* the API credentials.
+A fork of [acme-dns](https://github.com/joohoi/acme-dns) for ZFN, University of Bremen, that
+authenticates **every update against smbind zone permissions**. Instead of issuing API keys, the
+server logs in to the configured [smbind](https://smbind.zfn.uni-bremen.de/) instance with the
+credentials presented in each request and accepts the update only if that user is allowed to
+modify the zone of the updated subdomain. There is no registration endpoint and no credential
+store: the smbind user/password *are* the API credentials.
 
 The original project's motivation (a minimal-surface API exclusively for ACME DNS-challenge TXT
 records) is kept: https://www.eff.org/deeplinks/2018/02/technical-deep-dive-securing-automation-acme-dns-challenge-validation
 
+This service supports the university's **[HARICA](https://www.harica.gr/)** certificate
+provisioning with the **dns-01** challenge for hosts that cannot do the usual http-01
+validation. See [Working with HARICA](#working-with-harica).
+
+> **Examples below:** all examples use the dedicated smbind zone **`acme.uni-bremen.de`** as the
+> acme-dns domain. If a different zone name was chosen, substitute it throughout.
+
 ## How it works
 
 ```
-                    DNS lookup by the CA (e.g. HARICA, Let's Encrypt)
+                    DNS lookup by the CA (HARICA)
                     ┌──────────────────────────────────────────────┐
-                    │  TXT _acme-challenge.your-site.example.gr    │
+                    │  TXT _acme-challenge.your-site.uni-bremen.de │
                     │        └─ CNAME ─┐                           │
                     └──────────────────┼───────────────────────────┘
                                        ▼
-                    TXT  a097455b.acme-dns.example.gr
+                    TXT  a097455b.acme.uni-bremen.de
                                        │
                                        ▼
    certbot ◄──auth hook── acme-dns-client ──POST /update──► acme-dns-smbind ──login + zone check──► smbind
@@ -27,11 +34,12 @@ records) is kept: https://www.eff.org/deeplinks/2018/02/technical-deep-dive-secu
                           smbind user/pass)                 modify the zone of the subdomain)
 ```
 
-1. Your zone gets one static `_acme-challenge` **CNAME** pointing to a subdomain on the acme-dns domain.
+1. Your zone gets one static `_acme-challenge` **CNAME** pointing to a subdomain on the acme-dns
+   domain (`acme.uni-bremen.de`).
 2. Certbot asks the acme-dns server to store the 43-character challenge hash under that subdomain.
 3. The server re-validates the presented smbind credentials on every update and declines the
    change if the user may not modify the zone the subdomain maps to.
-4. The CA follows the CNAME, reads the TXT, and issues the certificate.
+4. HARICA follows the CNAME, reads the TXT, and issues the certificate.
 
 ## Features
 
@@ -41,7 +49,7 @@ records) is kept: https://www.eff.org/deeplinks/2018/02/technical-deep-dive-secu
 - Minimal storage: exactly one 43-character TXT value per subdomain label, nothing else
   can be stored or served dynamically
 - Static records (A, AAAA, NS, SOA) for the acme-dns zone from the operator config
-- HTTP API with automatic Let's Encrypt TLS (or bring your own certificate)
+- HTTP API with your own TLS certificate (HARICA) or automatic Let's Encrypt
 - SQLite & PostgreSQL as DB backends
 
 ## Permission model
@@ -64,46 +72,132 @@ The only credential mechanism is smbind:
 
 The server keeps **no per-subdomain ownership**: every user that may modify a given zone may
 write to any subdomain label. All users of the same zone share that zone's write access,
-mirroring smbind's own permission model.
+mirroring smbind's own permission model. Note that the match is by suffix: a user who may
+modify an *ancestor* zone of the acme-dns domain can write to every subdomain of it. Make sure
+only intended operators hold such rights.
+
+## Working with HARICA
+
+The University of Bremen obtains its certificates from
+[HARICA](https://www.harica.gr/) (Hellenic Academic & Research Institutions Certification
+Authority) through [CertManager](https://cm.harica.gr/) with the university's Academic Login.
+HARICA's own guides: [ACME Instructions](https://www.harica.gr/en/guides/acme-instructions/)
+and [Flexible ACME](https://www.harica.gr/en/guides/harica-flexible-acme/).
+
+**Which path do you need?**
+
+- **http-01 (default, no acme-dns):** if your host can serve
+  `http://<domain>/.well-known/acme-challenge/`, use plain certbot http-01. See the
+  university's existing guide:
+  <https://mscneuro.neuro.uni-bremen.de/index.php/AMCE_SSL>
+- **dns-01 (this service):** use acme-dns when http-01 is impossible — Docker hosts without
+  port 80 exposed, cloud VMs, firewalled or NATed systems, etc. This server plus the
+  [acme-dns-client](https://github.com/davrot/acme-dns-client) implement that flow. HARICA
+  follows CNAMEs for dns-01 validation, which is how acme-dns works.
+
+**ACME account & EAB:** log in to [CertManager](https://cm.harica.gr/Login) (Academic Login),
+go to **ACME** and create your endpoint. The **Details** tab gives you:
+
+- the **Server URL** (`https://acme.harica.gr/<alias>/directory`),
+- the **Key ID** and **HMAC Key** of the External Account Binding (EAB).
+
+Enterprise admins create endpoints for their organization and manage domain allow-list rules
+per EAB; non-admin users should request an endpoint from their enterprise admin. Pass the
+Server URL / Key ID / HMAC Key to certbot — see the
+[client README](https://github.com/davrot/acme-dns-client) for the exact commands.
+
+**Important — the DCV shortcut:** for domains that already have an active **Domain Control
+Validation (DCV)** in CertManager, HARICA will *not* initiate an ACME challenge at all — it
+reuses the existing validation. For such domains you need no challenge setup (http-01 *or*
+dns-01) and simply request the certificate. acme-dns matters for domains **without** an
+existing DCV.
+
+**CAA (optional):** to restrict issuance of your domain to HARICA, add in your domain's zone
+(e.g. via smbind):
+
+```
+your-site.uni-bremen.de.  IN  CAA  0 issue "harica.gr"
+```
+
+If no CAA records exist anywhere in your domain's zone hierarchy, any CA is allowed; a CAA
+record naming a *different* CA would block HARICA.
 
 ## DNS records to set up
 
 In this documentation:
 
-- `auth.example.org` is the domain of the acme-dns server (the `[general] domain` in the config)
+- `acme.uni-bremen.de` is the domain of the acme-dns server (the `[general] domain` in the
+  config and a dedicated smbind zone)
 - `198.51.100.1` is the **public** IP address of the system running acme-dns
-- `your-site.example.gr` is a site you want to certificate
+- `your-site.uni-bremen.de` is a site you want to certificate
+- `a097455b` is the free subdomain label a user picks for their site (any unique label works)
 
 You need these records, and nothing else:
 
-1. **For the acme-dns domain** (in the parent zone, e.g. the `example.org` zone):
-   - `NS` record for `auth.example.org` delegating the zone to the acme-dns server
-   - `A` record for `auth.example.org` pointing to `198.51.100.1` (and `AAAA` if using IPv6)
-
-   These are served by acme-dns itself via the static `records` config (see below).
-2. **For each site you want to certificate** (in that site's own zone, e.g. via smbind):
-   - one CNAME: `_acme-challenge.your-site.example.gr. CNAME <subdomain>.auth.example.org.`
-
-   The `<subdomain>` is a free label you choose (e.g. `a097455b`) that is only used to key the
-   TXT record in the acme-dns server.
+1. **The acme-dns zone** (in smbind, at `smbind.zfn.uni-bremen.de`):
+   - create the zone `acme.uni-bremen.de` — this is what the permission checks run against;
+     users who need dns-01 must be granted **modify** rights on it
+   - make the zone delegate to the acme-dns server (NS + glue pointing at `198.51.100.1`);
+     smbind creates the delegation when the sub-zone is set up
+   - the server itself serves these static records (from the `records` config, see
+     [configuration](#configuration)):
+     - `A` record for `acme.uni-bremen.de` → `198.51.100.1` (and `AAAA` if using IPv6)
+     - `NS` record for `acme.uni-bremen.de`
+2. **For each site that uses dns-01** (in that site's own smbind zone):
+   - one CNAME: `_acme-challenge.your-site.uni-bremen.de. CNAME a097455b.acme.uni-bremen.de.`
+   - optionally the CAA record from above
 
 The acme-dns server **never** stores or serves A/AAAA/MX or any other record type for you —
 only the challenge TXT for the subdomains it knows. What is not in the code cannot be misused.
 
-## Usage
+## Deployment (operator, ZFN)
 
-1) **Deploy the server** with a config that points at your smbind instance (see
-   [configuration](#configuration); `[smbind] url` is mandatory).
+1) **Create the zone** `acme.uni-bremen.de` in smbind and delegate it to the host that will
+   run acme-dns (see [DNS records to set up](#dns-records-to-set-up)).
 
-2) **Add the DNS records** from [DNS records to set up](#dns-records-to-set-up) above.
+2) **Give the API host a HARICA certificate** for `acme.uni-bremen.de` — the plain http-01
+   flow from the university guide (the host must serve port 80 once, for this one-off
+   bootstrap):
 
-3) **On each web server**, register the acme-dns account with your smbind credentials
+   ```
+   sudo certbot certonly --standalone --key-type rsa \
+       --eab-kid <Key ID> --eab-hmac-key <HMAC Key> \
+       --server <Server URL from CertManager> \
+       --email <your-email> --agree-tos --non-interactive \
+       -d acme.uni-bremen.de
+   ```
+
+   The certbot timer renews it automatically; add a deploy hook that runs
+   `systemctl reload acme-dns` (or restarts the container) so the server picks up the new
+   certificate.
+
+3) **Build and install** acme-dns-smbind (see [Installation](#installation)), write the config
+   (see [configuration](#configuration)) with:
+
+   - `domain = "acme.uni-bremen.de"`, the A record in `records` pointing at the host's public IP
+   - `[smbind] url = "https://smbind.zfn.uni-bremen.de/src/main.php"`
+   - `tls = "cert"` with `tls_cert_privkey` / `tls_cert_fullchain` pointing at the
+     `acme.uni-bremen.de` certificate
+
+4) **Run it** (systemd unit or Docker — see below). It must be able to bind port 53.
+
+5) **Grant smbind modify rights** on the `acme.uni-bremen.de` zone to the people/roles that
+   will use dns-01.
+
+6) **Test** with [Testing it out](#testing-it-out).
+
+7) Tell the people on the web servers to follow the
+   [client README](https://github.com/davrot/acme-dns-client) (register + certbot dns-01).
+
+## Usage (web server side)
+
+1) **On each web server**, register the acme-dns account with your smbind credentials
    (using the [client](#client)):
 
    ```
-   sudo acme-dns-client register -d your-site.example.gr \
-       -s https://auth.example.org \
-       -acme-dns-domain auth.example.org \
+   sudo acme-dns-client register -d your-site.uni-bremen.de \
+       -s https://acme.uni-bremen.de \
+       -acme-dns-domain acme.uni-bremen.de \
        -smbind-user your.smbind.user -smbind-pass your-smbind-password \
        -subdomain a097455b
    ```
@@ -111,15 +205,21 @@ only the challenge TXT for the subdomains it knows. What is not in the code cann
    The client stores the credentials locally, verifies the CNAME, and from then on just pushes
    new challenge hashes to the server.
 
-4) **Run Certbot** with the client as auth/reauth hook:
+2) **Run Certbot** with the client as auth/reauth hook and your HARICA account (Server URL,
+   Key ID, HMAC Key from CertManager):
 
    ```
-   sudo certbot certonly --manual --preferred-challenges dns \
+   sudo certbot certonly --manual --preferred-challenges dns-01 \
        --manual-auth-hook 'acme-dns-client' \
-       --manual-reauth-hook 'acme-dns-client' -d your-site.example.gr
+       --manual-reauth-hook 'acme-dns-client' \
+       --eab-kid <Key ID> --eab-hmac-key <HMAC Key> \
+       --server <Server URL from CertManager> \
+       --email <your-email> --agree-tos --non-interactive \
+       -d your-site.uni-bremen.de
    ```
 
-5) **Crontab and forget** — `certbot renew` re-runs the hooks automatically.
+3) **Crontab and forget** — `certbot renew` re-runs the hooks automatically (the EAB flags are
+   only needed for the very first certificate; certbot remembers the account afterwards).
 
 ## API
 
@@ -172,20 +272,20 @@ a location specified with the `-c` flag.
 # In this case acme-dns will error out and you will need to define the listening interface
 # for example: listen = "127.0.0.1:53"
 listen = "127.0.0.1:53"
-# protocol, "both", "both4", "both6", "udp", "udp4", "udp6" or "tcp", "tcp4", "tcp6"
+# protocol, "both", "both4", "both6" or "udp", "udp4", "udp6" or "tcp", "tcp4", "tcp6"
 protocol = "both"
-# domain name to serve the requests off of (the acme-dns domain, e.g. auth.example.org)
-domain = "auth.example.org"
+# domain name to serve the requests off of (the acme-dns domain, e.g. acme.uni-bremen.de)
+domain = "acme.uni-bremen.de"
 # zone name server
-nsname = "auth.example.org"
+nsname = "acme.uni-bremen.de"
 # admin email address, where @ is substituted with .
-nsadmin = "admin.example.org"
+nsadmin = "admin.zfn.uni-bremen.de"
 # static records served in addition to the TXT (e.g. the A/NS records of the acme-dns domain)
 records = [
     # domain pointing to the public IP of your acme-dns server
-    "auth.example.org. A 198.51.100.1",
-    # specify that auth.example.org will resolve any *.auth.example.org records
-    "auth.example.org. NS auth.example.org.",
+    "acme.uni-bremen.de. A 198.51.100.1",
+    # specify that acme.uni-bremen.de will resolve any *.acme.uni-bremen.de records
+    "acme.uni-bremen.de. NS acme.uni-bremen.de.",
 ]
 # debug messages from CORS etc
 debug = false
@@ -205,7 +305,7 @@ connection = "/var/lib/acme-dns/acme-dns.db"
 # URL of the smbind DNS-administration endpoint (the main.php login page).
 # MANDATORY: every update request is checked against smbind - the presented
 # credentials must be allowed to modify the zone of the updated subdomain.
-url = "https://smbind.example.org/src/main.php"
+url = "https://smbind.zfn.uni-bremen.de/src/main.php"
 
 [api]
 # listen ip eg. 127.0.0.1
@@ -213,10 +313,11 @@ ip = "0.0.0.0"
 # listen port, eg. 443 for default HTTPS
 port = "443"
 # possible values: "letsencrypt", "letsencryptstaging", "cert", "none"
-tls = "letsencryptstaging"
+# "cert" (recommended here): your own certificate, e.g. the HARICA cert of the acme-dns domain
+tls = "cert"
 # only used if tls = "cert"
-tls_cert_privkey = "/etc/tls/example.org/privkey.pem"
-tls_cert_fullchain = "/etc/tls/example.org/fullchain.pem"
+tls_cert_privkey = "/etc/letsencrypt/live/acme.uni-bremen.de/privkey.pem"
+tls_cert_fullchain = "/etc/letsencrypt/live/acme.uni-bremen.de/fullchain.pem"
 # only used if tls = "letsencrypt"
 acme_cache_dir = "api-certs"
 # optional e-mail address to which Let's Encrypt will send expiration notices for the API's cert
@@ -228,26 +329,28 @@ corsorigins = [
 
 [logconfig]
 # logging level: "error", "warning", "info" or "debug"
-loglevel = "debug"
-# possible values: stdout, TODO file & integrations
+loglevel = "info"
+# possible values: stdout, file
 logtype = "stdout"
-# file path for logfile TODO
+# file path for logfile
 # logfile = "./acme-dns.log"
 # format, either "json" or "text"
 logformat = "text"
 ```
 
-## HTTPS API
+## The API's own TLS certificate
 
-The RESTful API can be exposed over HTTPS in two ways:
+The client pushes **smbind credentials** to the API, so the API *must* run over HTTPS.
+Options:
 
-1. Using `tls = "letsencrypt"` and letting acme-dns issue its own certificate automatically.
-1. Using `tls = "cert"` and providing your own certificate chain and private key via
-   `tls_cert_fullchain` / `tls_cert_privkey`.
-
-**Warning**: if you use `tls = "cert"` the certificate *must not expire*. If it does, and the
-ACME client used to issue it depends on this API to update TXT records, you are stuck in a
-chicken-and-egg situation where the API cert has expired but cannot be renewed through the API.
+1. **`tls = "cert"` (recommended for the university deployment):** a HARICA certificate for
+   `acme.uni-bremen.de`, obtained with the standard http-01 flow and renewed by certbot.
+   **Warning**: this certificate *must not expire*. If it does, and the certbot renewal for it
+   does not reach the host (port 80 blocked), you are stuck. Keep the renewal working and add a
+   deploy hook that reloads acme-dns after each renewal.
+2. `tls = "letsencrypt"`: the server issues its own certificate automatically (Let's Encrypt
+   only, via its own dns-01 solver). Fine if you have no HARICA cert for the acme-dns domain.
+3. `tls = "none"`: plain HTTP — only sensible behind a TLS-terminating reverse proxy.
 
 ## Installation
 
@@ -298,27 +401,45 @@ docker run --rm --name acmedns                 \
 
 ## Testing it out
 
-1) Confirm that DNS lookups for the acme-dns domain work: `dig auth.example.org`.
+1) Confirm that DNS lookups for the acme-dns domain work: `dig acme.uni-bremen.de`.
 
 2) Call the `/update` API endpoint to set a test TXT record. Pass a **smbind username** and
 **smbind password** that may modify the zone of the subdomain:
 ```
 $ curl -X POST \
-  -H "X-Api-User: jane.doe" \
+  -H "X-Api-User: your.smbind.user" \
   -H "X-Api-Key: <smbind password>" \
   -d '{"subdomain": "a097455b", "txt": "___43_character_hash_received_from_the_ca___"}' \
-  https://auth.example.org/update
+  https://acme.uni-bremen.de/update
 ```
 
 3) Perform a DNS lookup to the subdomain to confirm the TXT record is being served:
 ```
-$ dig -t txt @auth.example.org a097455b.auth.example.org
+$ dig -t txt @acme.uni-bremen.de a097455b.acme.uni-bremen.de
 ```
+
+## For other institutions
+
+This fork is tuned for the University of Bremen, but it is institution-agnostic. To run it
+elsewhere, change:
+
+- `[smbind] url` — the URL of your smbind instance (any smbind deployment with the zone
+  permission model works)
+- `[general] domain` / `nsname` / `records` — your own acme-dns zone
+- the DNS records (delegation + per-site CNAMEs) accordingly
+- the CA: the server is CA-agnostic — it only serves TXT records. Point your ACME client
+  (certbot, ...) at your CA and use the client's `-s`/`-acme-dns-domain` flags with your
+  acme-dns domain.
+
+The defaults in the client ([`acme-dns-client`](https://github.com/davrot/acme-dns-client))
+point at the Bremen deployment; override `-s` if your acme-dns server lives elsewhere.
 
 ## Client
 
 The matching client is [acme-dns-client (davrot fork)](https://github.com/davrot/acme-dns-client),
-which stores your smbind credentials locally and works as a Certbot auth/reauth hook.
+which stores your smbind credentials locally and works as a Certbot auth/reauth hook. Its README
+has the step-by-step web-server-side instructions for the University of Bremen (HARICA account,
+register, certbot dns-01, renewals).
 
 The [upstream client](https://github.com/acme-dns/acme-dns-client) and other acme-dns
 integrations (acme.sh API, pyacmedns, ...) rely on the removed registration/API-key protocol
