@@ -223,7 +223,12 @@ No `DS` line, no `RRSIG` line — the signing run takes care of signatures (see 
 - The next signing run (dnssec-signzone or the zone's key-management job) signs the new
   `NS` RRset and the glue automatically — no manual re-signing, and no serial handling
   beyond the usual.
-- Nothing in the acme-dns server configuration depends on how the zone is edited.
+
+**Matching configuration on the acme-dns server side** (the ZFN operator's `config.cfg`,
+see [configuration](#configuration)): the `nsname` must be the delegated name
+(`acme.uni-bremen.de`), and the `A` record in `records` must point at the **same IP as
+the glue** above — if glue and served A record disagree, resolvers see inconsistent data.
+Everything else in the server config is independent of how the zone is edited.
 
 **Verification (expected results):**
 
@@ -464,7 +469,7 @@ Options:
 ```
 git clone https://github.com/davrot/acme-dns-smbind
 cd acme-dns-smbind
-go build
+make            # or: go build
 ```
 
 3) Move the built binary to a directory in your $PATH, for example:
