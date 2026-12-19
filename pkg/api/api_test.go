@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/joohoi/acme-dns/pkg/acmedns"
 	"github.com/joohoi/acme-dns/pkg/database"
@@ -18,9 +20,14 @@ import (
 	"github.com/caddyserver/certmagic"
 	"github.com/gavv/httpexpect"
 	"github.com/julienschmidt/httprouter"
+	"github.com/miekg/dns"
 	"github.com/rs/cors"
 	"go.uber.org/zap"
 )
+
+// testSiteDomain is the site domain used in the permission-check tests. The
+// acme-dns domain in fakeConfigAndLogger is auth.example.org.
+const testSiteDomain = "site.example.net"
 
 func fakeConfigAndLogger() (acmedns.AcmeDnsConfig, *zap.SugaredLogger) {
 	c := acmedns.AcmeDnsConfig{}
@@ -32,7 +39,7 @@ func fakeConfigAndLogger() (acmedns.AcmeDnsConfig, *zap.SugaredLogger) {
 	return c, l
 }
 
-// noAuth writes the decoded update to context without performing the smbind
+// noAuth writes the decoded update to context without performing the
 // permission check. Test-only helper to exercise the DB error path of
 // webUpdatePost in isolation.
 func noAuth(update httprouter.Handle) httprouter.Handle {
@@ -132,19 +139,90 @@ func fakeSmbind(t *testing.T, user, pass string, zones ...string) *httptest.Serv
 	}))
 }
 
+// fakeCnameDNS serves a UDP DNS server on 127.0.0.1 that answers
+// type-CNAME queries for the given map (question name and target without
+// trailing dots). Names not in the map get NOERROR with no answer (NODATA).
+// It returns the "127.0.0.1:port" address to configure in Smbind.CnameDNS.
+func fakeCnameDNS(t *testing.T, cnames map[string]string) string {
+	t.Helper()
+	l, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: l.LocalAddr().(*net.UDPAddr).Port}
+	_ = l.Close()
+
+	srv := &dns.Server{
+		Addr: addr.String(),
+		Net:  "udp",
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			m := new(dns.Msg)
+			m.SetReply(r)
+			for _, q := range r.Question {
+				if q.Qtype != dns.TypeCNAME {
+					continue
+				}
+				key := strings.TrimSuffix(q.Name, ".")
+				if target, ok := cnames[key]; ok {
+					m.Answer = append(m.Answer, &dns.CNAME{
+						Hdr: dns.RR_Header{
+							Name:   q.Name,
+							Rrtype: dns.TypeCNAME,
+							Class:  dns.ClassINET,
+							Ttl:    300,
+						},
+						Target: target + ".",
+					})
+				}
+			}
+			w.WriteMsg(m)
+		}),
+	}
+	go func() { _ = srv.ListenAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+
+	// Wait until the server answers.
+	probe := new(dns.Client)
+	pm := new(dns.Msg)
+	pm.SetQuestion("_acme-challenge.probe.invalid.", dns.TypeCNAME)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, _, err := probe.Exchange(pm, addr.String()); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake CNAME DNS server did not come up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return addr.String()
+}
+
 const validTxtData = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// linkedSetup wires a fake smbind (user1 may modify site.example.net) and a
+// fake DNS server whose CNAME links _acme-challenge.site.example.net to
+// abc123.auth.example.org - the full valid-access setup.
+func linkedSetup(t *testing.T, adnsapi *AcmednsAPI, subdomain string) {
+	t.Helper()
+	smbind := fakeSmbind(t, "user1", "pass1", testSiteDomain)
+	t.Cleanup(smbind.Close)
+	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	dnsAddr := fakeCnameDNS(t, map[string]string{
+		"_acme-challenge." + testSiteDomain: subdomain + ".auth.example.org",
+	})
+	adnsapi.Config.Smbind.CnameDNS = []string{dnsAddr}
+}
 
 func TestApiUpdateWithoutCredentials(t *testing.T) {
 	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "auth.example.org")
-	defer smbind.Close()
-	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	linkedSetup(t, &adnsapi, "abc123")
 
 	server := httptest.NewServer(router)
 	defer server.Close()
 	e := getExpect(t, server)
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": validTxtData}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
 		Expect().
 		Status(http.StatusUnauthorized).
 		JSON().Object().
@@ -152,33 +230,8 @@ func TestApiUpdateWithoutCredentials(t *testing.T) {
 		ValueEqual("error", "missing_credentials")
 }
 
-func TestApiUpdateInvalidSmbindCredentials(t *testing.T) {
-	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "auth.example.org")
-	defer smbind.Close()
-	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
-
-	server := httptest.NewServer(router)
-	defer server.Close()
-	e := getExpect(t, server)
-	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": validTxtData}).
-		WithHeader("X-Api-User", "user1").
-		WithHeader("X-Api-Key", "wrongpass").
-		Expect().
-		Status(http.StatusUnauthorized).
-		JSON().Object().
-		ContainsKey("error").
-		ValueEqual("error", "invalid_smbind_credentials")
-}
-
-func TestApiUpdateZoneNotModifiable(t *testing.T) {
-	// The smbind user logs in fine, but may only modify other.example.net,
-	// not the zone of the updated subdomain (auth.example.org).
-	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "other.example.net")
-	defer smbind.Close()
-	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+func TestApiUpdateMissingDomain(t *testing.T) {
+	router, _, _ := setupRouter(false, false)
 
 	server := httptest.NewServer(router)
 	defer server.Close()
@@ -188,10 +241,53 @@ func TestApiUpdateZoneNotModifiable(t *testing.T) {
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
+		Status(http.StatusBadRequest).
+		JSON().Object().
+		ContainsKey("error").
+		ValueEqual("error", "missing_domain")
+}
+
+func TestApiUpdateInvalidSmbindCredentials(t *testing.T) {
+	router, adnsapi, _ := setupRouter(false, false)
+	linkedSetup(t, &adnsapi, "abc123")
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+	e := getExpect(t, server)
+	e.POST("/update").
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
+		WithHeader("X-Api-User", "user1").
+		WithHeader("X-Api-Key", "wrongpass").
+		Expect().
+		Status(http.StatusUnauthorized).
+		JSON().Object().
+		ContainsKey("error").
+		ValueEqual("error", "invalid_smbind_credentials")
+}
+
+func TestApiUpdateSiteZoneNotModifiable(t *testing.T) {
+	// The smbind user logs in fine, but may only modify other.example.net,
+	// not the zone of the site domain (site.example.net).
+	router, adnsapi, _ := setupRouter(false, false)
+	smbind := fakeSmbind(t, "user1", "pass1", "other.example.net")
+	defer smbind.Close()
+	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	adnsapi.Config.Smbind.CnameDNS = []string{fakeCnameDNS(t, map[string]string{
+		"_acme-challenge." + testSiteDomain: "abc123.auth.example.org",
+	})}
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+	e := getExpect(t, server)
+	e.POST("/update").
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
+		WithHeader("X-Api-User", "user1").
+		WithHeader("X-Api-Key", "pass1").
+		Expect().
 		Status(http.StatusForbidden).
 		JSON().Object().
 		ContainsKey("error").
-		ValueEqual("error", "zone_not_modifiable")
+		ValueEqual("error", "site_zone_not_modifiable")
 }
 
 func TestApiUpdateSmbindUnavailable(t *testing.T) {
@@ -202,7 +298,7 @@ func TestApiUpdateSmbindUnavailable(t *testing.T) {
 	defer server.Close()
 	e := getExpect(t, server)
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": validTxtData}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
@@ -212,18 +308,88 @@ func TestApiUpdateSmbindUnavailable(t *testing.T) {
 		ValueEqual("error", "smbind_unavailable")
 }
 
-func TestApiUpdateInvalidSubdomain(t *testing.T) {
+func TestApiUpdateCnameNotLinked(t *testing.T) {
+	// The smbind user may modify the site's zone, but no CNAME links the
+	// site's _acme-challenge name to the subdomain's label.
 	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "auth.example.org")
+	smbind := fakeSmbind(t, "user1", "pass1", testSiteDomain)
 	defer smbind.Close()
 	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	adnsapi.Config.Smbind.CnameDNS = []string{fakeCnameDNS(t, map[string]string{})} // no CNAME at all
 
 	server := httptest.NewServer(router)
 	defer server.Close()
 	e := getExpect(t, server)
-	// smbind credentials are fine, but the subdomain label is invalid.
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "example.com", "txt": validTxtData}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
+		WithHeader("X-Api-User", "user1").
+		WithHeader("X-Api-Key", "pass1").
+		Expect().
+		Status(http.StatusForbidden).
+		JSON().Object().
+		ContainsKey("error").
+		ValueEqual("error", "cname_not_linked")
+}
+
+func TestApiUpdateCnameWrongTarget(t *testing.T) {
+	// The CNAME exists but points to a different label than the one the
+	// update wants to write.
+	router, adnsapi, _ := setupRouter(false, false)
+	smbind := fakeSmbind(t, "user1", "pass1", testSiteDomain)
+	defer smbind.Close()
+	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	adnsapi.Config.Smbind.CnameDNS = []string{fakeCnameDNS(t, map[string]string{
+		"_acme-challenge." + testSiteDomain: "otherlabel.auth.example.org",
+	})}
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+	e := getExpect(t, server)
+	e.POST("/update").
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
+		WithHeader("X-Api-User", "user1").
+		WithHeader("X-Api-Key", "pass1").
+		Expect().
+		Status(http.StatusForbidden).
+		JSON().Object().
+		ContainsKey("error").
+		ValueEqual("error", "cname_not_linked")
+}
+
+func TestApiUpdateCnameCheckFailed(t *testing.T) {
+	// The smbind user may modify the site's zone, but no nameserver yields a
+	// definitive CNAME answer - the check fails closed.
+	router, adnsapi, _ := setupRouter(false, false)
+	smbind := fakeSmbind(t, "user1", "pass1", testSiteDomain)
+	defer smbind.Close()
+	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	adnsapi.Config.Smbind.CnameDNS = []string{"127.0.0.1:1"} // nothing listens here
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+	e := getExpect(t, server)
+	e.POST("/update").
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
+		WithHeader("X-Api-User", "user1").
+		WithHeader("X-Api-Key", "pass1").
+		Expect().
+		Status(http.StatusBadGateway).
+		JSON().Object().
+		ContainsKey("error").
+		ValueEqual("error", "cname_check_failed")
+}
+
+func TestApiUpdateInvalidSubdomain(t *testing.T) {
+	router, adnsapi, _ := setupRouter(false, false)
+	// smbind + CNAME are fine (for the invalid label), the subdomain itself
+	// is rejected by webUpdatePost.
+	linkedSetup(t, &adnsapi, "example.com")
+
+	server := httptest.NewServer(router)
+	defer server.Close()
+	e := getExpect(t, server)
+	e.POST("/update").
+		WithJSON(map[string]interface{}{"subdomain": "example.com", "domain": testSiteDomain, "txt": validTxtData}).
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
@@ -235,15 +401,13 @@ func TestApiUpdateInvalidSubdomain(t *testing.T) {
 
 func TestApiUpdateInvalidTxt(t *testing.T) {
 	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "auth.example.org")
-	defer smbind.Close()
-	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	linkedSetup(t, &adnsapi, "abc123")
 
 	server := httptest.NewServer(router)
 	defer server.Close()
 	e := getExpect(t, server)
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": "idk m8 bbl lmao"}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": "idk m8 bbl lmao"}).
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
@@ -253,17 +417,15 @@ func TestApiUpdateInvalidTxt(t *testing.T) {
 		ValueEqual("error", "bad_txt")
 }
 
-func TestApiUpdateWithCredentials(t *testing.T) {
+func TestApiUpdateValid(t *testing.T) {
 	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "auth.example.org")
-	defer smbind.Close()
-	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
+	linkedSetup(t, &adnsapi, "abc123")
 
 	server := httptest.NewServer(router)
 	defer server.Close()
 	e := getExpect(t, server)
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": validTxtData}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
@@ -274,23 +436,24 @@ func TestApiUpdateWithCredentials(t *testing.T) {
 		ValueEqual("txt", validTxtData)
 }
 
-// The acme-dns domain can be a subzone the user maintains, e.g.
-// General.Domain = "sub.auth.example.org" and the smbind user may modify
-// that zone.
-func TestApiUpdateSubdomainInMaintainedSubzone(t *testing.T) {
+// The acme-dns domain can be a subzone; the permission check targets the
+// site's zone, not the acme-dns zone.
+func TestApiUpdateAcmeDomainIsSubzone(t *testing.T) {
 	router, adnsapi, _ := setupRouter(false, false)
-	smbind := fakeSmbind(t, "user1", "pass1", "sub.auth.example.org")
+	adnsapi.Config.General.Domain = "sub.auth.example.org"
+	smbind := fakeSmbind(t, "user1", "pass1", testSiteDomain)
 	defer smbind.Close()
 	adnsapi.Config.Smbind.URL = smbind.URL + "/src/main.php"
-	adnsapi.Config.General.Domain = "sub.auth.example.org"
+	dnsAddr := fakeCnameDNS(t, map[string]string{
+		"_acme-challenge." + testSiteDomain: "abc123.sub.auth.example.org",
+	})
+	adnsapi.Config.Smbind.CnameDNS = []string{dnsAddr}
 
 	server := httptest.NewServer(router)
 	defer server.Close()
 	e := getExpect(t, server)
-	// subdomain "abc123" -> full domain "abc123.sub.auth.example.org",
-	// which is contained in the maintained zone sub.auth.example.org.
 	e.POST("/update").
-		WithJSON(map[string]interface{}{"subdomain": "abc123", "txt": validTxtData}).
+		WithJSON(map[string]interface{}{"subdomain": "abc123", "domain": testSiteDomain, "txt": validTxtData}).
 		WithHeader("X-Api-User", "user1").
 		WithHeader("X-Api-Key", "pass1").
 		Expect().
@@ -303,9 +466,10 @@ func TestApiUpdateSubdomainInMaintainedSubzone(t *testing.T) {
 func TestApiUpdateWithCredentialsMockDB(t *testing.T) {
 	updateJSON := map[string]interface{}{
 		"subdomain": "abc123",
+		"domain":    testSiteDomain,
 		"txt":       validTxtData}
 
-	// noauth=true: exercise the DB error path without the smbind gate
+	// noauth=true: exercise the DB error path without the permission gate
 	router, _, db := setupRouter(false, true)
 	server := httptest.NewServer(router)
 	defer server.Close()

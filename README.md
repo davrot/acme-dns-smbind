@@ -1,11 +1,13 @@
 # acme-dns-smbind
 
 A fork of [acme-dns](https://github.com/joohoi/acme-dns) for ZFN, University of Bremen, that
-authenticates **every update against smbind zone permissions**. Instead of issuing API keys, the
-server logs in to the configured [smbind](https://smbind.zfn.uni-bremen.de/) instance with the
-credentials presented in each request and accepts the update only if that user is allowed to
-modify the zone of the updated subdomain. There is no registration endpoint and no credential
-store: the smbind user/password *are* the API credentials.
+authenticates **every update against smbind zone permissions and a per-site DNS check**.
+Instead of issuing API keys, the server logs in to the configured
+[smbind](https://smbind.zfn.uni-bremen.de/) instance with the credentials presented in each
+request and accepts the update only if (1) the user is allowed to modify the zone of the
+request's site domain and (2) that site's `_acme-challenge` record CNAMEs to the label being
+written. There is no registration endpoint and no credential store: the smbind user/password
+*are* the API credentials.
 
 The original project's motivation (a minimal-surface API exclusively for ACME DNS-challenge TXT
 records) is kept: https://www.eff.org/deeplinks/2018/02/technical-deep-dive-securing-automation-acme-dns-challenge-validation
@@ -30,22 +32,27 @@ validation. See [Working with HARICA](#working-with-harica).
                                        │
                                        ▼
    certbot ◄──auth hook── acme-dns-client ──POST /update──► acme-dns-smbind ──login + zone check──► smbind
-   (43-char hash)        (X-Api-User/-Key =                (accepts only if the user may
-                          smbind user/pass)                 modify the zone of the subdomain)
+   (43-char hash)        (X-Api-User/-Key =                (accepts only if the user may modify
+                          smbind user/pass,                     the site's zone AND the site's
+                          subdomain + domain)                   _acme-challenge CNAMEs to the label)
 ```
 
 1. Your zone gets one static `_acme-challenge` **CNAME** pointing to a subdomain on the acme-dns
-   domain (`acme.uni-bremen.de`).
-2. Certbot asks the acme-dns server to store the 43-character challenge hash under that subdomain.
-3. The server re-validates the presented smbind credentials on every update and declines the
-   change if the user may not modify the zone the subdomain maps to.
+   domain (`acme.uni-bremen.de`). This CNAME is the per-site authorization artifact.
+2. Certbot asks the acme-dns server to store the 43-character challenge hash under that subdomain,
+   naming the site domain (`domain` field) in the same request.
+3. The server re-validates on every update: the presented smbind credentials, the user's right to
+   modify the site's zone, and that the site's `_acme-challenge` CNAME actually points to the
+   label being written. Any failure declines the change.
 4. HARICA follows the CNAME, reads the TXT, and issues the certificate.
 
 ## Features
 
 - Simplified DNS server that serves ACME DNS challenges (TXT)
-- **smbind permission check on every update**: the presented smbind user/password must be
-  allowed to modify the zone of the updated subdomain; no other credential mechanism exists
+- **smbind permission check + per-site CNAME check on every update**: the presented
+  smbind user/password must be allowed to modify the zone of the request's site domain, AND
+  that site's `_acme-challenge` record must CNAME to the label being written;
+  no other credential mechanism exists
 - Minimal storage: exactly one 43-character TXT value per subdomain label, nothing else
   can be stored or served dynamically
 - Static records (A, AAAA, NS, SOA) for the acme-dns zone from the operator config
@@ -55,26 +62,43 @@ validation. See [Working with HARICA](#working-with-harica).
 ## Permission model
 
 There is **no registration endpoint** and the server issues **no credentials**.
-The only credential mechanism is smbind:
+The only credential mechanism is smbind, combined with a per-site DNS check. Every
+`POST /update` is accepted **only** if all three of these hold, at that moment:
 
-- The client presents its **smbind username and password** in the `X-Api-User` / `X-Api-Key`
-  headers of every `POST /update`.
-- The server logs in to the configured smbind instance (`[smbind] url`) with those credentials.
-- The update is accepted **only** if smbind reports that the user is allowed to modify a zone
-  that contains the updated subdomain (full domain = `<subdomain>.<general.domain>`).
+1. The presented **smbind username and password** (`X-Api-User` / `X-Api-Key` headers)
+   are valid for the configured smbind instance (`[smbind] url`).
+2. smbind reports that the user is allowed to modify **the zone containing the site
+   domain** — the `domain` field of the request (e.g. `your-site.uni-bremen.de`),
+   matched by suffix, exactly like smbind's own zone permissions.
+3. **The site is linked to the label:** a live DNS check verifies that
+   `_acme-challenge.<domain>` CNAMEs to `<subdomain>.<general.domain>` — the one-time
+   CNAME the DNS operators create per site. The label the request wants to write must
+   be the label that this site's challenge actually points at.
 
 | Result | HTTP status | Body |
 |---|---|---|
+| Missing `domain` field | 400 | `{"error": "missing_domain"}` |
+| Invalid `domain` syntax | 400 | `{"error": "bad_domain"}` |
 | Missing `X-Api-User`/`X-Api-Key` | 401 | `{"error": "missing_credentials"}` |
 | smbind rejects the credentials | 401 | `{"error": "invalid_smbind_credentials"}` |
 | smbind unreachable | 502 | `{"error": "smbind_unavailable"}` |
-| user cannot modify the zone | 403 | `{"error": "zone_not_modifiable"}` |
+| user cannot modify the site's zone | 403 | `{"error": "site_zone_not_modifiable"}` |
+| no CNAME / CNAME to a different label | 403 | `{"error": "cname_not_linked"}` |
+| no definitive CNAME answer (all nameservers failed) | 502 | `{"error": "cname_check_failed"}` |
 
-The server keeps **no per-subdomain ownership**: every user that may modify a given zone may
-write to any subdomain label. All users of the same zone share that zone's write access,
-mirroring smbind's own permission model. Note that the match is by suffix: a user who may
-modify an *ancestor* zone of the acme-dns domain can write to every subdomain of it. Make sure
-only intended operators hold such rights.
+**Consequences for the university:**
+
+- A user can write **only the labels the DNS operators assigned to sites in zones the
+  user may modify**. Overwriting a foreign group's label is impossible: the CNAME of the
+  foreign site points to the foreign label, so writing your own label changes nothing for
+  them, and writing *their* label requires both a CNAME check against your own site (which
+  fails) and zone rights you don't have.
+- **Write access to the acme-dns zone itself is not required** — the acme-dns zone is
+  operator-only. Site owners need only the zone rights they already have for their A
+  records (regular smbind users may modify their own zone for A records; that is enough).
+- The CNAME check is fail-closed: if no nameserver yields a definitive answer, the update
+  is rejected with 502. Configure `[smbind] cname_dns` with the university's
+  authoritative nameservers (recommended; see the [configuration](#configuration) section).
 
 ## Working with HARICA
 
@@ -154,8 +178,9 @@ You need these records, and nothing else:
      validating below it — normal recursion is unaffected); a `DS` record would make the whole
      delegated zone fail validation. This is the one place in the setup where "less is more".
 2. **The smbind zone** (in smbind, at `smbind.zfn.uni-bremen.de`):
-   - create the zone `acme.uni-bremen.de` — this is what the permission checks run against;
-     users who need dns-01 must be granted **modify** rights on it
+   - create the zone `acme.uni-bremen.de` — it holds the per-site challenge labels. It is
+     **operator-only**: site owners do **not** need any rights on it (they need rights on
+     their own site's zone instead, which they already have for A records)
    - the server itself serves these static records (from the `records` config, see
      [configuration](#configuration)):
      - `A` record for `acme.uni-bremen.de` → `198.51.100.1` (and `AAAA` if using IPv6)
@@ -351,9 +376,14 @@ Updates the TXT answer content of a subdomain. Usually called automatically by t
 ```json
 {
     "subdomain": "a097455b",
+    "domain": "your-site.uni-bremen.de",
     "txt": "___43_character_hash_received_from_the_ca___"
 }
 ```
+
+`domain` is the site's fully qualified domain (the domain the certificate is issued for) —
+it is mandatory and is what the permission checks run against (see the
+[permission model](#permission-model)).
 
 #### Response
 
@@ -416,8 +446,15 @@ connection = "/var/lib/acme-dns/acme-dns.db"
 [smbind]
 # URL of the smbind DNS-administration endpoint (the main.php login page).
 # MANDATORY: every update request is checked against smbind - the presented
-# credentials must be allowed to modify the zone of the updated subdomain.
+# credentials must be allowed to modify the zone of the updated site's
+# domain, and the site's _acme-challenge record must CNAME to the label
+# being written (see README, "Permission model").
 url = "https://smbind.zfn.uni-bremen.de/src/main.php"
+# Optional: nameservers (host:port) used to verify the per-site
+# _acme-challenge CNAME on every update, tried in order. "system" or an
+# empty list uses the system resolver. University of Bremen authoritative
+# nameservers (recommended, no recursion-cache surprises):
+# cname_dns = ["134.102.20.20:53", "134.102.200.14:53"]
 
 [api]
 # listen ip eg. 127.0.0.1
@@ -527,12 +564,15 @@ docker run --rm --name acmedns                 \
 `dig acme.uni-bremen.de`.
 
 3) Call the `/update` API endpoint to set a test TXT record. Pass a **smbind username** and
-**smbind password** that may modify the zone of the subdomain:
+**smbind password** that may modify the zone of the *site domain*, and include the site domain
+itself. The site's `_acme-challenge` record must already CNAME to the subdomain's label (see
+the [permission model](#permission-model)) — until then the request is rejected with
+`cname_not_linked`:
 ```
 $ curl -X POST \
   -H "X-Api-User: your.smbind.user" \
   -H "X-Api-Key: <smbind password>" \
-  -d '{"subdomain": "a097455b", "txt": "___43_character_hash_received_from_the_ca___"}' \
+  -d '{"subdomain": "a097455b", "domain": "your-site.uni-bremen.de", "txt": "___43_character_hash_received_from_the_ca___"}' \
   https://acme.uni-bremen.de/update
 ```
 
