@@ -1,17 +1,17 @@
 FROM golang:alpine AS builder
-LABEL maintainer="joona@kuori.org"
+LABEL maintainer="davrot@uni-bremen.de"
 
-RUN apk add --update git
-
-ENV GOPATH /tmp/buildcache
-RUN git clone https://github.com/joohoi/acme-dns /tmp/acme-dns
-WORKDIR /tmp/acme-dns
+WORKDIR /tmp/acme-dns-smbind
+# Copy the module files first so module downloads stay cached
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
 RUN CGO_ENABLED=0 go build
 
 FROM alpine:latest
 
 WORKDIR /root/
-COPY --from=builder /tmp/acme-dns .
+COPY --from=builder /tmp/acme-dns-smbind .
 RUN mkdir -p /etc/acme-dns
 RUN mkdir -p /var/lib/acme-dns
 RUN rm -rf ./config.cfg
