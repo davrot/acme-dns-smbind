@@ -18,7 +18,7 @@ endif
 GO_TARBALL := go$(GO_VERSION).linux-$(ARCH).tar.gz
 GO         := $(shell command -v go 2>/dev/null || echo $(LOCAL_GO)/bin/go)
 
-.PHONY: all build setup test vet fmt clean
+.PHONY: all build setup test vet fmt clean docker-build docker-push docker
 
 all: build
 
@@ -40,6 +40,42 @@ setup:
 build:
 	@test -x "$(GO)" || { echo "Go toolchain not found - run 'make setup' first (or install Go 1.27+)."; exit 1; }
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="-s -w" -o $(BINARY) .
+
+# ---------------------------------------------------------------------------
+# Docker image: build and push
+#
+#   make docker            # build + push
+#   make docker-build      # build only
+#   make docker-push       # push only (run docker-build first if needed)
+#   make docker TAG=v1.0   # override the tag (default: latest)
+#
+# The image is tagged $(TAG) and, when built from a git checkout, also with
+# the short commit hash (traceability: which source is in which image).
+# ---------------------------------------------------------------------------
+# override IMAGE for other registries, e.g. ghcr.io/ollitex/acme-dns-smbind
+IMAGE    ?= ollitex/acme-dns-smbind
+TAG      ?= latest
+# git-hash tag is only applied on a clean tree, so the tag always matches
+# the exact source that went into the image
+GIT_HASH  := $(shell git rev-parse --short HEAD 2>/dev/null || echo)
+GIT_DIRTY := $(shell git status --porcelain 2>/dev/null | head -n1)
+
+docker-build:
+	docker build -t $(IMAGE):$(TAG) .
+	@if [ -n "$(GIT_HASH)" ] && [ -z "$(GIT_DIRTY)" ]; then \
+		docker tag $(IMAGE):$(TAG) $(IMAGE):$(GIT_HASH); \
+		echo "tagged $(IMAGE):$(GIT_HASH)"; \
+	else \
+		echo "note: no git-hash tag (not a clean git checkout)"; \
+	fi
+
+docker-push:
+	docker push $(IMAGE):$(TAG)
+	@if [ -n "$(GIT_HASH)" ] && [ -z "$(GIT_DIRTY)" ]; then \
+		docker push $(IMAGE):$(GIT_HASH); \
+	fi
+
+docker: docker-build docker-push
 
 test:
 	$(GO) test ./...

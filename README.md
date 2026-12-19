@@ -529,10 +529,22 @@ must run with elevated privileges.
 
 ### Using Docker
 
-1) Build the image from the repository (no prebuilt fork image is published):
+The image builds from the local source (no prebuilt fork image is published upstream).
+`make` handles build and push:
+
 ```
-docker build -t acme-dns-smbind .
+make docker            # build + push to ollitex/acme-dns-smbind (latest + git-hash tag)
+make docker-build      # build only
+make docker-push       # push only
+make docker TAG=dev    # override the tag (default: latest)
 ```
+
+`IMAGE` can be overridden for another registry, e.g.
+`make docker IMAGE=ghcr.io/ollitex/acme-dns-smbind`. Without Docker or a registry you can also
+build locally: `docker build -t acme-dns-smbind .`
+
+The image is tagged `latest` and with the short git commit hash (so you can pin exactly which
+source is in a running container).
 
 2) Create directories: `config` for the configuration file, and `data` for the sqlite3 database.
 
@@ -547,7 +559,7 @@ docker run --rm --name acmedns                 \
  -p 80:80                                      \
  -v /path/to/your/config:/etc/acme-dns:ro      \
  -v /path/to/your/data:/var/lib/acme-dns       \
- -d acme-dns-smbind
+ -d ollitex/acme-dns-smbind
 ```
 
 ## Testing it out

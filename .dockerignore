@@ -1,0 +1,6 @@
+.git
+acme-dns
+*.db
+*.db-*
+api-certs
+*.log
