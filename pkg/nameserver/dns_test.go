@@ -439,3 +439,40 @@ func TestExternalNameNoTXTLeak(t *testing.T) {
 		t.Errorf("external name: expected no records, got %d: %v", len(ansRRs), ansRRs)
 	}
 }
+
+func TestQuestionSOAAtZoneApex(t *testing.T) {
+	config, logger, _ := fakeConfigAndLogger()
+	config.General.Listen = "127.0.0.1:15355"
+	config.General.Proto = "udp"
+	config.General.Domain = "auth.example.org"
+	config.General.Nsname = "ns1.auth.example.org"
+	config.General.Nsadmin = "admin.example.org"
+	config.General.StaticRecords = records
+	config.General.Debug = false
+	db, _ := database.Init(&config, logger)
+	server := Nameserver{Config: &config, DB: db, Logger: logger, personalAuthKey: ""}
+	server.Domains = make(map[string]Records)
+	server.ParseRecords()
+	server.Server = &dns.Server{Addr: config.General.Listen, Net: config.General.Proto}
+	server.OwnDomain = "auth.example.org."
+	errChan := make(chan error, 1)
+	go server.Start(errChan)
+	waitForDNSServer(t, "127.0.0.1:15355")
+
+	resolv := resolver{server: "127.0.0.1:15355"}
+	answer, err := resolv.lookup("auth.example.org", dns.TypeSOA)
+	if err != nil {
+		t.Errorf("%v", err)
+		return
+	}
+	if len(answer.Answer) != 1 {
+		t.Fatalf("expected 1 answer for SOA at zone apex, got %d", len(answer.Answer))
+	}
+	soa, ok := answer.Answer[0].(*dns.SOA)
+	if !ok {
+		t.Fatalf("expected SOA record, got %T", answer.Answer[0])
+	}
+	if !strings.HasSuffix(soa.Ns, "ns1.auth.example.org.") || !strings.HasSuffix(soa.Mbox, "admin.example.org.") {
+		t.Errorf("unexpected SOA content: %s", soa.String())
+	}
+}

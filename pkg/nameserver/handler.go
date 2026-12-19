@@ -60,6 +60,12 @@ func (n *Nameserver) answer(q dns.Question) ([]dns.RR, int, bool, error) {
 	if !n.isOwnChallenge(loweredName) && !n.answeringForDomain(loweredName) {
 		rcode = dns.RcodeNameError
 	}
+	// SOA queries at the zone apex (or a configured record domain) are
+	// answered authoritatively with the zone's SOA; without this they
+	// get NOERROR with an empty answer (NODATA).
+	if q.Qtype == dns.TypeSOA && n.answeringForDomain(loweredName) && n.SOA != nil {
+		return []dns.RR{n.SOA}, dns.RcodeSuccess, authoritative, nil
+	}
 	r, _ := n.getRecord(loweredName, q.Qtype)
 	if q.Qtype == dns.TypeTXT {
 		if n.isOwnChallenge(loweredName) {
