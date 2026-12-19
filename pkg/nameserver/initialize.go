@@ -17,22 +17,20 @@ type Records struct {
 }
 
 type Nameserver struct {
-	Config            *acmedns.AcmeDnsConfig
-	DB                acmedns.AcmednsDB
-	Logger            *zap.SugaredLogger
-	Server            *dns.Server
-	OwnDomain         string
-	NotifyStartedFunc func()
-	SOA               dns.RR
-	mu                sync.RWMutex
-	personalAuthKey   string
-	Domains           map[string]Records
-	errChan           chan error
+	Config          *acmedns.AcmeDnsConfig
+	DB              acmedns.AcmednsDB
+	Logger          *zap.SugaredLogger
+	Server          *dns.Server
+	OwnDomain       string
+	SOA             dns.RR
+	mu              sync.RWMutex
+	personalAuthKey string
+	Domains         map[string]Records
+	errChan         chan error
 }
 
 func InitAndStart(config *acmedns.AcmeDnsConfig, db acmedns.AcmednsDB, logger *zap.SugaredLogger, errChan chan error) []acmedns.AcmednsNS {
 	dnsservers := make([]acmedns.AcmednsNS, 0)
-	waitLock := sync.Mutex{}
 	if strings.HasPrefix(config.General.Proto, "both") {
 
 		// Handle the case where DNS server should be started for both udp and tcp
@@ -51,22 +49,13 @@ func InitAndStart(config *acmedns.AcmeDnsConfig, db acmedns.AcmednsDB, logger *z
 		dnsServerTCP := NewDNSServer(config, db, logger, tcpProto)
 		dnsservers = append(dnsservers, dnsServerTCP)
 		dnsServerTCP.ParseRecords()
-		// wait for the server to get started to proceed
-		waitLock.Lock()
-		dnsServerUDP.SetNotifyStartedFunc(waitLock.Unlock)
 		go dnsServerUDP.Start(errChan)
-		waitLock.Lock()
-		dnsServerTCP.SetNotifyStartedFunc(waitLock.Unlock)
 		go dnsServerTCP.Start(errChan)
-		waitLock.Lock()
 	} else {
 		dnsServer := NewDNSServer(config, db, logger, config.General.Proto)
 		dnsservers = append(dnsservers, dnsServer)
 		dnsServer.ParseRecords()
-		waitLock.Lock()
-		dnsServer.SetNotifyStartedFunc(waitLock.Unlock)
 		go dnsServer.Start(errChan)
-		waitLock.Lock()
 	}
 	return dnsservers
 }
@@ -92,15 +81,12 @@ func (n *Nameserver) Start(errorChannel chan error) {
 	n.Logger.Infow("Starting DNS listener",
 		"addr", n.Server.Addr,
 		"proto", n.Server.Net)
-	if n.NotifyStartedFunc != nil {
-		n.Server.NotifyStartedFunc = n.NotifyStartedFunc
-	}
 	err := n.Server.ListenAndServe()
 	if err != nil {
+		// Report the failure on the error channel instead of deadlocking a
+		// caller that was waiting for the listener to come up (upstream
+		// acme-dns#423/#438): a bind failure (port in use, bad protocol) must
+		// surface as a fatal error, not a hang.
 		errorChannel <- fmt.Errorf("DNS server %s failed: %w", n.Server.Net, err)
 	}
-}
-
-func (n *Nameserver) SetNotifyStartedFunc(fun func()) {
-	n.Server.NotifyStartedFunc = fun
 }

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/erikstmartin/go-testdb"
 	"github.com/miekg/dns"
@@ -76,6 +76,23 @@ func (r *resolver) lookup(host string, qtype uint16) (*dns.Msg, error) {
 	return in, nil
 }
 
+// waitForDNSServer polls the server until it answers a query (up to ~10s).
+// The listener comes up asynchronously after Start, so tests must wait for
+// it instead of relying on a notify callback.
+func waitForDNSServer(t *testing.T, addr string) {
+	t.Helper()
+	msg := new(dns.Msg)
+	msg.SetQuestion(dns.Fqdn("auth.example.org"), dns.TypeA)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := dns.Exchange(msg, addr); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("DNS server at %s did not come up in time", addr)
+}
+
 func TestQuestionDBError(t *testing.T) {
 	config, logger, _ := fakeConfigAndLogger()
 	config.General.Listen = "127.0.0.1:15353"
@@ -134,11 +151,8 @@ func TestParse(t *testing.T) {
 func TestResolveA(t *testing.T) {
 	server, _, _ := setupDNS()
 	errChan := make(chan error, 1)
-	waitLock := sync.Mutex{}
-	waitLock.Lock()
-	server.SetNotifyStartedFunc(waitLock.Unlock)
 	go server.Start(errChan)
-	waitLock.Lock()
+	waitForDNSServer(t, "127.0.0.1:15353")
 	resolv := resolver{server: "127.0.0.1:15353"}
 	answer, err := resolv.lookup("auth.example.org", dns.TypeA)
 	if err != nil {

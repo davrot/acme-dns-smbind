@@ -1,20 +1,22 @@
 FROM golang:1.27-alpine AS builder
 LABEL maintainer="davrot@uni-bremen.de"
 
-WORKDIR /tmp/acme-dns-smbind
+WORKDIR /src
 # Copy the module files first so module downloads stay cached
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build
+# Build to a dedicated path so the final image can carry the binary only
+RUN CGO_ENABLED=0 go build -o /out/acme-dns .
 
 FROM alpine:latest
 
 WORKDIR /root/
-COPY --from=builder /tmp/acme-dns-smbind .
+# Only the compiled binary ships in the production image - no source,
+# tests or module cache (upstream acme-dns#384)
+COPY --from=builder /out/acme-dns ./acme-dns
 RUN mkdir -p /etc/acme-dns
 RUN mkdir -p /var/lib/acme-dns
-RUN rm -rf ./config.cfg
 RUN apk --no-cache add ca-certificates && update-ca-certificates
 
 VOLUME ["/etc/acme-dns", "/var/lib/acme-dns"]
