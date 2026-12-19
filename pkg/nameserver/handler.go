@@ -64,7 +64,12 @@ func (n *Nameserver) answer(q dns.Question) ([]dns.RR, int, bool, error) {
 	if q.Qtype == dns.TypeTXT {
 		if n.isOwnChallenge(loweredName) {
 			txtRRs, err = n.answerOwnChallenge(q)
-		} else {
+		} else if n.isUnderOwnDomain(loweredName) {
+			// Dynamic TXT values are only served for names inside the
+			// acme-dns zone. Without this check the stored value would be
+			// answered for the same label under ANY external domain
+			// (e.g. TXT a097455b.evil.com), leaking subdomains and the
+			// current challenge hash to arbitrary third parties.
 			txtRRs, err = n.answerTXT(q)
 		}
 		if err == nil {
@@ -117,6 +122,17 @@ func (n *Nameserver) isAuthoritative(name string) bool {
 			return true
 		}
 	}
+}
+
+// isUnderOwnDomain reports whether name is the acme-dns domain itself or a
+// name underneath it. OwnDomain is stored as a FQDN with a trailing dot,
+// and DNS question names arrive fully qualified, so a suffix match is exact.
+func (n *Nameserver) isUnderOwnDomain(name string) bool {
+	if n.OwnDomain == "" {
+		return false
+	}
+	name = strings.ToLower(name)
+	return name == n.OwnDomain || strings.HasSuffix(name, n.OwnDomain)
 }
 
 func (n *Nameserver) isOwnChallenge(name string) bool {

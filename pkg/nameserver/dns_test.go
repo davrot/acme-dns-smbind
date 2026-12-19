@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -382,5 +383,45 @@ func TestCaseInsensitiveResolveSOA(t *testing.T) {
 
 	if len(answer.Ns) == 0 {
 		t.Error("No SOA answer for DNS query")
+	}
+}
+
+// TestExternalNameNoTXTLeak ensures dynamic TXT values are only served for
+// names under the acme-dns domain. A query for the same label under an
+// external domain (e.g. a097455b.evil.com) must NOT return the stored
+// challenge value - that would leak subdomains and challenge hashes to
+// arbitrary internet parties.
+func TestExternalNameNoTXTLeak(t *testing.T) {
+	iServer, db, _ := setupDNS()
+	server := iServer.(*Nameserver)
+
+	subdomain := "a097455b"
+	err := db.Update(acmedns.ACMETxtPost{Subdomain: subdomain, Value: strings.Repeat("a", 43)})
+	if err != nil {
+		t.Fatalf("failed to seed TXT record: %v", err)
+	}
+
+	// Control: the own-domain query must be answered
+	q := dns.Question{Name: dns.Fqdn(subdomain + ".auth.example.org"), Qtype: dns.TypeTXT, Qclass: dns.ClassINET}
+	ansRRs, rcode, _, err := server.answer(q)
+	if err != nil {
+		t.Fatalf("own-domain query errored: %v", err)
+	}
+	if rcode != dns.RcodeSuccess || len(ansRRs) == 0 {
+		t.Fatalf("own-domain query: expected NOERROR + TXT, got rcode=%s records=%d",
+			dns.RcodeToString[rcode], len(ansRRs))
+	}
+
+	// The same label under an external domain must get NXDOMAIN and no data
+	q = dns.Question{Name: dns.Fqdn(subdomain + ".evil.com"), Qtype: dns.TypeTXT, Qclass: dns.ClassINET}
+	ansRRs, rcode, _, err = server.answer(q)
+	if err != nil {
+		t.Fatalf("external-domain query errored: %v", err)
+	}
+	if rcode != dns.RcodeNameError {
+		t.Errorf("external name: expected NXDOMAIN, got %s", dns.RcodeToString[rcode])
+	}
+	if len(ansRRs) != 0 {
+		t.Errorf("external name: expected no records, got %d: %v", len(ansRRs), ansRRs)
 	}
 }

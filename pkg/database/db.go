@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,6 +78,24 @@ func getSQLiteStmt(s string) string {
 	return re.ReplaceAllString(s, "?")
 }
 
+// sqliteBusyTimeout is appended to the sqlite connection string unless it
+// already sets busy_timeout. Without it a write fails immediately with
+// SQLITE_BUSY when another process (e.g. a backup job) holds a lock on the
+// database file (upstream acme-dns#451).
+const sqliteBusyTimeout = "_pragma=busy_timeout(5000)"
+
+// sqliteConnection returns the connection string with a default busy_timeout
+// pragma appended, unless the string already sets one.
+func sqliteConnection(connection string) string {
+	if strings.Contains(strings.ToLower(connection), "busy_timeout") {
+		return connection
+	}
+	if strings.Contains(connection, "?") {
+		return connection + "&" + sqliteBusyTimeout
+	}
+	return connection + "?" + sqliteBusyTimeout
+}
+
 func Init(config *acmedns.AcmeDnsConfig, logger *zap.SugaredLogger) (acmedns.AcmednsDB, error) {
 	var d = &acmednsdb{Config: config, Logger: logger}
 	d.Mutex.Lock()
@@ -87,7 +106,11 @@ func Init(config *acmedns.AcmeDnsConfig, logger *zap.SugaredLogger) (acmedns.Acm
 		config.Database.Engine = "sqlite"
 	}
 
-	db, err := sql.Open(config.Database.Engine, config.Database.Connection)
+	connection := config.Database.Connection
+	if config.Database.Engine == "sqlite" {
+		connection = sqliteConnection(connection)
+	}
+	db, err := sql.Open(config.Database.Engine, connection)
 	if err != nil {
 		return d, err
 	}

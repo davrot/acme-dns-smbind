@@ -38,9 +38,11 @@ func (a *AcmednsAPI) Auth(update httprouter.Handle) httprouter.Handle {
 
 		smbindUser := r.Header.Get("X-Api-User")
 		smbindPass := r.Header.Get("X-Api-Key")
+		remoteAddr := r.RemoteAddr
 		if smbindUser == "" || smbindPass == "" {
 			a.Logger.Errorw("Update rejected: missing smbind credentials",
 				"error", "missing_credentials",
+				"remote", remoteAddr,
 				"subdomain", postData.Subdomain)
 			respondUnauthorized(w, "missing_credentials")
 			return
@@ -51,6 +53,7 @@ func (a *AcmednsAPI) Auth(update httprouter.Handle) httprouter.Handle {
 			a.Logger.Errorw("Update rejected: smbind permission check failed",
 				"error", msg,
 				"user", smbindUser,
+				"remote", remoteAddr,
 				"subdomain", postData.Subdomain)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
