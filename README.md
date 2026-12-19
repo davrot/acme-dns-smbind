@@ -160,9 +160,12 @@ You need these records, and nothing else:
      [configuration](#configuration)):
      - `A` record for `acme.uni-bremen.de` → `198.51.100.1` (and `AAAA` if using IPv6)
      - `NS` record for `acme.uni-bremen.de`
-3. **For each site that uses dns-01** (in that site's own smbind zone):
+3. **For each site that uses dns-01** (in that site's zone):
    - one CNAME: `_acme-challenge.your-site.uni-bremen.de. CNAME a097455b.acme.uni-bremen.de.`
-   - optionally the CAA record from above
+   - **created by the central DNS team** on the site owner's request — regular smbind users
+     may only add A records to their own zones (`newtype` is server-side fixed to `A`).
+     One record per site, created once, reused by all renewals of that site.
+   - optionally the CAA record from above (same request)
 
 The acme-dns server **never** stores or serves A/AAAA/MX or any other record type for you —
 only the challenge TXT for the subdomains it knows. What is not in the code cannot be misused.
