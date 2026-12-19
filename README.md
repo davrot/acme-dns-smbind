@@ -167,12 +167,97 @@ You need these records, and nothing else:
 The acme-dns server **never** stores or serves A/AAAA/MX or any other record type for you —
 only the challenge TXT for the subdomains it knows. What is not in the code cannot be misused.
 
+## For the DNS admin (uni-bremen.de zone)
+
+**What is being requested:** one delegation inside the `uni-bremen.de` zone so the acme-dns
+server can serve `*.acme.uni-bremen.de` authoritatively (the ACME dns-01 challenge records).
+**One-time change, two records, and explicitly no DS.**
+
+**Current setup (fingerprinted 2026-12-19, for orientation):** the zone is served by
+`ines.zfn.uni-bremen.de` (`134.102.20.20` / `2001:638:708:20::20` — primary) and
+`ns.informatik.uni-bremen.de` (`134.102.200.14` / `2001:638:708:30c8::14` — secondary),
+with `dns-2.dfn.de` as the DFN secondary. **The primary runs ISC BIND 9** — confirmed by
+the authoritative built-in `id.server CHAOS` response (the minimal CHAOS zone
+`id.server hostmaster.id.server` with serial 0 is generated only by BIND 9.13+), and the
+advertised EDNS UDP size 4096 points to **9.13–9.15** (9.16+ defaults to 1232) or a newer
+release with `edns-udp-size 4096` set; the exact release is hidden (`version
+"Not supported"` in BIND's built-in `_bind` view — note that `version.server` is not part
+of that view and gets REFUSED, while `id.server`/NSID are left disabled). The same server
+also provides recursion for campus clients (no DNSSEC validation, AD flag unset), and
+answers can depend on the source network (BIND views/ACLs) — verify changes from the same
+network segment where you expect them to apply. The zone is DNSSEC-signed with **NSEC**
+(not NSEC3) and **ECDSAP256** (algorithm 8), SOA rname `REDACTED@zfn.uni-bremen.de`,
+minimum TTL 1400. If you manage the zone through smbind rather than a zone file, the same
+two records go into the zone editor; delegations with glue may require the ZFN DNS admins
+rather than a regular smbind user.
+
+**Records to add to the `uni-bremen.de` zone** (adjust the addresses to the actual acme-dns
+host; these lines are valid BIND zone-file syntax as-is):
+
+```bind
+; delegation of the acme-dns zone (ACME dns-01 challenge records)
+acme.uni-bremen.de.  IN  NS   acme.uni-bremen.de.
+; glue - mandatory because the NS name is inside the delegated zone:
+acme.uni-bremen.de.  IN  A    134.102.58.42
+acme.uni-bremen.de.  IN  AAAA 2001:638:708:20::42      ; only if the host has IPv6
+```
+
+No `DS` line, no `RRSIG` line — the signing run takes care of signatures (see below).
+
+**Deliberately NOT added:**
+
+- **No `DS` record.** The acme-dns server does not sign its zone. An unsigned delegation is
+  a *trust cut-off*: validating resolvers simply stop validating below
+  `acme.uni-bremen.de`; normal recursion (and HARICA's challenge lookups) are unaffected.
+  A `DS` record would make the whole delegated zone fail validation — please also make sure
+  your signing tooling does not auto-create one.
+- No other record types for `acme.uni-bremen.de.` (A/AAAA live only as glue above; no MX,
+  no TXT, no CAA). The acme-dns server serves its own A/NS/SOA inside the delegated zone.
+
+**After the change:**
+
+- `rndc reload` (or `rndc reload uni-bremen.de` if the server runs multiple zones) —
+  or however your zone-management pipeline picks the change up.
+- Zone transfer propagates it to `ns.informatik` and `dns-2.dfn.de` automatically — no
+  per-server work.
+- The next signing run (dnssec-signzone or the zone's key-management job) signs the new
+  `NS` RRset and the glue automatically — no manual re-signing, and no serial handling
+  beyond the usual.
+- Nothing in the acme-dns server configuration depends on how the zone is edited.
+
+**Verification (expected results):**
+
+```bash
+# delegation + glue exist in the parent zone (RRSIGs appear with +dnssec):
+$ dig @134.102.20.20 +dnssec acme.uni-bremen.de NS
+# → acme.uni-bremen.de. NS acme.uni-bremen.de.  +  RRSIG
+$ dig @134.102.20.20 acme.uni-bremen.de A
+# → the host's IP (glue)
+
+# the delegated zone now answers for itself (SOA is served by acme-dns, not the parent):
+$ dig acme.uni-bremen.de SOA
+# → nsname/nsadmin + serial from the acme-dns server's zone
+
+# sanity: the parent zone itself still validates as before:
+$ dig +dnssec zfn.uni-bremen.de A
+```
+
+*How the setup above was fingerprinted (2026-12-19, for reproducibility):*
+*`dig @134.102.20.20 id.server CH TXT` → authoritative minimal CHAOS zone (BIND 9.13+);
+`dig @134.102.20.20 version.server CH TXT` → REFUSED and `version.bind CH TXT` →
+`"Not supported"` (version hidden via the `_bind` view); `dig @134.102.20.20 +nsid +norec`
+→ root-NS referral with RA but no NSID (recursion on, NSID off); `dig @134.102.20.20
++dnssec zfn.uni-bremen.de A` → RRSIGs, NSEC on NXDOMAIN, algorithm 8; PTR of the NS IPs
+→ `ines.zfn` / `ns.informatik.uni-bremen.de`.*
+
 ## Deployment (operator, ZFN)
 
-1) **Create the delegation and the smbind zone** (see
-   [DNS records to set up](#dns-records-to-set-up)): ask the DNS operators for the one-off
-   `NS` + glue delegation of `acme.uni-bremen.de` to the acme-dns host (**no DS record**),
-   and create the matching smbind zone for the permission checks.
+1) **Create the delegation and the smbind zone** (the "For the DNS admin (uni-bremen.de
+   zone)" section above has the exact records — NS + glue, **no DS** — and
+   [DNS records to set up](#dns-records-to-set-up) the rest):
+   the DNS operators add the one-off `NS` + glue delegation of `acme.uni-bremen.de` to the
+   acme-dns host in the `uni-bremen.de` zone, and the matching smbind zone is created for
+   the permission checks.
 
 2) **Give the API host a HARICA certificate** for `acme.uni-bremen.de` — the plain http-01
    flow from the university guide (the host must serve port 80 once, for this one-off
