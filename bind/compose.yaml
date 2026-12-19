@@ -1,0 +1,49 @@
+# Hardened BIND 9 front for the delegated acme-dns zone.
+#
+# BIND is authoritative-only (recursion off) and forwards the acme-dns zone to
+# the acme-dns container (172.30.0.3 on acme-network). This puts a hardened,
+# rate-limited, observable DNS face in front of the internet.
+#
+# Image: internetsystemsconsortium/bind9 (official ISC BIND 9, Alpine-based).
+# Pin the version tag for reproducibility (9.20 = current stable).
+#
+# Layout (bind/ is a sibling of acmedns/ in /docker/compose):
+#   bind/named.conf    - mounted at /etc/bind/named.conf
+#   bind/compose.yaml   - this file
+#
+# Deploy with:  docker compose -f bind/compose.yaml up -d
+
+services:
+  bind:
+    image: internetsystemsconsortium/bind9:9.20
+    container_name: bind
+    hostname: bind
+    restart: always
+    volumes:
+      - "./named.conf:/etc/bind/named.conf:ro"
+      - "bind_cache:/var/cache/bind"
+      - "bind_log:/var/log/named"
+    ports:
+      # Bind BIND to the docker-network IP only. The host firewall must NOT
+      # forward 0.0.0.0:53 to this container - only 172.30.0.4:53.
+      - "172.30.0.4:53:53/tcp"
+      - "172.30.0.4:53:53/udp"
+    networks:
+      acme-network:
+        ipv4_address: 172.30.0.4
+    healthcheck:
+      # dig is present in the image; prove the whole chain (BIND -> acme-dns)
+      # is up by fetching the SOA of the forwarded zone.
+      test: ["CMD-SHELL", "dig @127.0.0.1 acme.neuro.uni-bremen.de SOA +short || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  bind_cache:
+  bind_log:
+
+networks:
+  acme-network:
+    external: true

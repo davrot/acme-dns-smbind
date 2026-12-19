@@ -326,6 +326,48 @@ $ dig +dnssec zfn.uni-bremen.de A
 7) Tell the people on the web servers to follow the
    [client README](https://github.com/davrot/acme-dns-client) (register + certbot dns-01).
 
+## Hardened DNS front (optional): BIND in front of acme-dns
+
+For a permanent, internet-facing deployment you can put a hardened, authoritative-only
+**BIND 9** in front of the acme-dns container, so the internet never talks to the Go
+server directly:
+
+- **BIND is authoritative-only** (`recursion no`) and serves *only* the delegated
+  acme-dns zone, forwarding every query to the acme-dns container
+  (`forwarders { <acmedns IP>; }`). It is therefore not an open resolver and adds no
+  new attack surface — it is a hardened, rate-limited, observable face.
+- **Query-rate limiting** (`rate-limit { responses-per-second 20; ... }`) blunts floods
+  and noisy-neighbor abuse before they reach acme-dns.
+- The **acme-dns container's port 53 is no longer published** to the host; only BIND's is.
+
+Files (in `/docker/compose` on the server):
+
+- `bind/named.conf` — the BIND config (recursion off, rate-limit, forward zone)
+- `bind/compose.yaml` — the BIND service (image `internetsystemsconsortium/bind9:9.20`)
+- `compose.yaml` — root compose wiring nginx + acmedns + bind onto `acme-network`
+
+IP plan used here: nginx `172.30.0.2`, acmedns `172.30.0.3`, bind `172.30.0.4`.
+Adjust the container IPs / forwarder in `bind/named.conf` if your subnet differs.
+
+Deploy:
+
+```
+docker compose up -d            # brings up nginx + acmedns + bind
+```
+
+Then:
+
+- The **parent zone delegation** (`acme.neuro.uni-bremen.de` NS + glue, no DS) must point at
+  the host's public IP, and the host firewall must forward external port 53 to the BIND
+  container's address (e.g. `172.30.0.4`), **not** to acme-dns directly.
+- Verify the chain: `dig @<public IP> acme.neuro.uni-bremen.de SOA +short` should return the
+  zone's SOA (served by acme-dns through BIND), and a query for an external name should be
+  REFUSED by BIND.
+
+This is **optional hardening for the production deployment** — it is not required for the
+functioning of acme-dns itself, and it adds one more component to operate (a SPOF: if BIND
+down, all challenges fail). Run it when the service graduates from test to permanent.
+
 ## Usage (web server side)
 
 1) **On each web server**, register the acme-dns account with your smbind credentials
