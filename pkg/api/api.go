@@ -79,9 +79,6 @@ func (a *AcmednsAPI) Start(dnsservers []acmedns.AcmednsNS) {
 		// Logwriter for saner log output
 		c.Log = stderrorlog
 	}
-	if !a.Config.API.DisableRegistration {
-		api.POST("/register", a.hstsMiddleware(a.webRegisterPost))
-	}
 	api.POST("/update", a.hstsMiddleware(a.Auth(a.webUpdatePost)))
 	api.GET("/health", a.hstsMiddleware(a.healthCheck))
 

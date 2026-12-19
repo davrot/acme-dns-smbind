@@ -46,6 +46,9 @@ func prepareConfig(conf AcmeDnsConfig) (AcmeDnsConfig, error) {
 	if conf.Database.Connection == "" {
 		return conf, errors.New("missing database configuration option \"connection\"")
 	}
+	if conf.Smbind.URL == "" {
+		return conf, errors.New("missing smbind configuration option \"url\" (the smbind endpoint used for the mandatory zone permission check)")
+	}
 
 	// Default values for options added to config to keep backwards compatibility with old config
 	if conf.API.ACMECacheDir == "" {

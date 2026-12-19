@@ -1,0 +1,291 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2//EN">
+
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title>smbind - Login</title>
+
+<style type="text/css"><!--
+  a:link {
+    text-decoration: none;color: blue;  
+  }
+  a:visited {
+    text-decoration: none;color: blue; 
+  }
+  a:active {
+    text-decoration: underline; color: red;
+  }
+  a:hover {
+    text-decoration: underline;color: red; 
+  }
+  table, td, th {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    padding-left: 5px;
+    padding-right: 10px;
+    border: 0px solid black;
+    white-space:nowrap;
+  }
+  table {
+    border-collapse: collapse;
+    vertical-align:top;
+    font-size:75%;
+  }
+  .tabelle:nth-child(even) {
+    background: #F0F9F9
+  }
+  .tabelle:nth-child(odd) {
+    background: #FFF
+  }
+  th {
+    height: 12px;
+    font-family: Arial,Helvetica;
+    font-weight: bold;
+    font face="Arial,Helvetica";
+    font-size: 13px;
+    text-align: left;
+    padding-left: 9px; 
+  }
+  td {
+    font-family: Arial,Helvetica;
+    font face="Arial,Helvetica" size="-1";
+    font-size: 16px;
+  }
+  p {
+    font-family: Arial,Helvetica;
+    font face="Arial,Helvetica";
+    font-size: 14px;
+    text-align: left;
+  }
+
+  textarea {
+    margin-top: 3px;
+    height: 30px;
+  }  
+
+  .antwort, .a1 {
+    vertical-align: text-top;
+  }
+  .a2
+  { 
+    font-size: 14px;
+  }
+  .small {
+    font-size: 12px;
+  }
+  .normal {
+    font-size: 14px;
+    vertical-align: middle;
+  }
+  .antwort, .a1, .textarea1, .textarea80 {
+    margin: 3px;
+    height: 30px;
+    width: 100px ;
+    border: 1px solid silver;
+    padding: 3px;
+  }
+  .textarea1 {
+    width: 675px ;
+  }
+  .antwort {
+    width: 400px ;
+  }
+  .text2, .text6, .text8, .text16, .text25, .mxdestination, .mxpri, .destination,.comment {
+    font-size: 14px;
+    height: 30px;
+    margin: 3px;
+    width: 16em ;
+    padding: 3px;
+    border: 1px solid silver;
+  }
+  input[type=checkbox]{
+    height: 20px;
+    width: 20px ;
+  }
+  .text1 {
+    width: 1em ;
+  }
+  .text2 {
+    width: 2em ;
+  }
+  .text6 {
+    width: 6em ;
+  }
+  .text8 {
+    width: 8em ;
+  }
+  .text16 {
+    width: 9em ;
+  }
+  .text25 {
+    width: 25em ;
+  }  
+  .mxdestination {
+    width: 227px ;
+  }  
+  .mxpri {
+    width: 50px ;
+  }  
+  .destination {
+    width: 288px ;
+  }  
+  .comment {
+    width: 400px ;
+  }  
+  .textarea80 {
+    width: 560px;
+    height: 90px;
+  }
+  .btn {    
+    font-size: 14px;
+    height: 30px;
+    margin: 3px;
+    width: 16em ;
+    padding: 3px;
+    border: 1px solid silver;
+    width: 100px ;
+  }
+  .menu {
+    white-space: nowrap;
+    height: 12px;
+    padding: 1px;
+    margin: 2px; 
+    font-family: Arial,Helvetica;
+    font-weight: bold;
+    font face="Arial,Helvetica";
+    font-size: 13px;
+    text-align: right;
+  } 
+  .nix {
+    margin: 0 ;
+    padding: 0;
+  }
+
+
+--></style>
+</head>
+
+<BODY ONLOAD="document.login.username.focus()" BACKGROUND="../images/background.gif" LINK="#0000FF" VLINK="#800080" TEXT="#000000" style="margin: 0">
+
+<TABLE CELLPADDING=0 CELLSPACING=0 BORDER=0 WIDTH=774>
+<TR VALIGN="top" ALIGN="left">
+<TD class='nix'>
+
+ <TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0 WIDTH=117>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=117 HEIGHT =122 COLSPAN=3 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=100% WIDTH=100% SRC="../images/logo.png" BORDER=0 ALT="" ></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=117 HEIGHT =54 COLSPAN=3 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=54 WIDTH=116 SRC="../images/top1.gif" BORDER=0 ALT="" ></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=1 class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH =1 HEIGHT =1 BORDER=0 ALT=""></TD>
+<TD WIDTH=87>
+</TD>
+	<TD WIDTH=9 class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH =9 HEIGHT =1 BORDER=0 ALT=""></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD COLSPAN=3 HEIGHT =23 class='nix'></TD>
+ </TR>
+ </TABLE>
+</TD>
+<TD class='nix'>
+
+ <TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0 WIDTH=657>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=657 HEIGHT =40 ALIGN="left" VALIGN="top" class='nix' ><IMG HEIGHT=40 WIDTH=657 SRC="../images/top3.gif" BORDER=0 ALT=""></TD>
+ </TR>
+ </TABLE>
+<TABLE CELLPADDING=0 CELLSPACING=0 BORDER=0 WIDTH=657>
+<TR VALIGN="top" ALIGN="left">
+<TD class='nix'>
+
+ <TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0 WIDTH=522>
+ <TR VALIGN="top" ALIGN="left" class='nix'>
+	<TD WIDTH=522 HEIGHT =16 COLSPAN=3 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=16 WIDTH=300 SRC="../images/top4.gif" BORDER=0 ALT="" class='nix'></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=522 HEIGHT =16 COLSPAN=3 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=16 WIDTH=209 SRC="../images/top5.gif" BORDER=0 ALT="" class='nix'></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=522 HEIGHT =64 COLSPAN=3 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=44 WIDTH=134 SRC="../images/top6.gif" BORDER=0 ALT="" class='nix'></TD>
+ </TR>
+ <TR><TD><IMG SRC="../images/dot_clear.gif" WIDTH=25 HEIGHT=1 BORDER=0 ALT=""></TD><TD><IMG SRC="../images/dot_clear.gif" WIDTH=600 HEIGHT=1 BORDER=0 ALT=""></TD></TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=25 class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH=5 HEIGHT =25 BORDER=0 ALT="" class='nix'></TD>
+	<TD WIDTH=486 BGCOLOR="#DCDCDC" class='class'>&nbsp;<B>Login</B></TD>
+
+	<TD WIDTH=11 class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH =11 HEIGHT =1 BORDER=0 ALT=""></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD COLSPAN=3 HEIGHT =11 class='nix'></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD class='nix'></TD>
+	<TD COLSPAN=3 WIDTH=497 class='nix'><form method="post" name="login" action="">
+<table align="center">
+<tr><td>
+	<table align="center">
+		<tr>
+		 <td align="right"><strong>Username:</strong></td>
+		 <td align="left"><input type="text" name="username"></td>
+		</tr>
+		<tr>
+		 <td align="right" width="30%"><strong>Password:</strong></td>
+		 <td align="left"><input type="password" name="password"></td>
+	 	</tr>
+	</table>
+</td></tr>
+<tr><td>
+	<center><input type="submit" name="Submit" value="Login"></center>
+</td></tr>
+</table>
+</form>
+<p>Achtung! Einige Sonderzeichen werden nun ausgefiltert.<br>Wenn der Login nicht klappt,kann das an einen Passwort mit den falschen <br>Sonderzeichen liegen.
+</p>
+<p>Es hat ein Upgrade gegeben: <a href="https://mattermost.zfn.uni-bremen.de/uni-bremen/channels/smbind">smbind auf Mattermost</a></p>
+
+
+<table>
+<tr><td align="right">Status: </td><td align="left"><a href="https://mattermost.zfn.uni-bremen.de/uni-bremen/channels/it-status">IT-Status in Mattermost</a></td></tr>
+<tr><td align="right">IT-Support:</td><td align="left"><a href="/src/kontakte.php">Alle IT-Kontakte als Liste</a> oder E-Mail an campusserver@un</td></tr>
+<tr><td align="right">Impressum:</td><td align="left"><a href="https://www.uni-bremen.de/impressum">siehe uni-bremen.de</a></td></tr>
+<tr><td align="right">Datenschutz:</td><td align="left"><a href="https://www.uni-bremen.de/datenschutz">siehe uni-bremen.de</a></td></tr>
+</table>
+
+
+</TD>
+
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD COLSPAN=3 HEIGHT =1 class='nix'></TD>
+ </TR>
+ </TABLE>
+</TD>
+<TD COLSPAN=3 class='nix'>
+
+ <TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0 WIDTH=135>
+ <TR VALIGN="top" ALIGN="left">
+	<TD WIDTH=6   class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH=6   HEIGHT=20 BORDER=0 ALT=""></TD>
+	<TD WIDTH=8   class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH=8   HEIGHT=1 BORDER=0 ALT=""></TD>
+	<TD WIDTH=110 class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH=110 HEIGHT=1 BORDER=0 ALT=""></TD>
+	<TD WIDTH=11  class='nix'><IMG SRC="../images/dot_clear.gif" WIDTH=11  HEIGHT=1 BORDER=0 ALT=""></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD COLSPAN=2 HEIGHT =130></TD>
+	<TD WIDTH=110 ALIGN="left" VALIGN="top" class='nix'><IMG HEIGHT=50 WIDTH=140 SRC="../images/logo_ub.png" BORDER=0 ALT="Das Design der Software läst keine andere Position zu."><br><br>Dezernat 8 IT Service Center</TD>
+	<TD></TD>
+ </TR>
+ <TR VALIGN="top" ALIGN="left">
+	<TD></TD>
+	<TD WIDTH=118 COLSPAN=2><FONT SIZE="-1" FACE="Arial,Helvetica">Please log in.</FONT></TD>
+
+	<TD></TD>
+ </TR>
+ </TABLE>
+</TD>
+</TR>
+</TABLE>
+</TD>
+</TR>
+</TABLE>

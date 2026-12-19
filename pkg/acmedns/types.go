@@ -1,11 +1,9 @@
 package acmedns
 
-import "github.com/google/uuid"
-
-type Account struct {
-	Username  string
-	Password  string
-	Subdomain string
+// SmBind config: the smbind DNS-administration endpoint used to verify that
+// update credentials may modify a zone. Mandatory.
+type smbindconfig struct {
+	URL string `toml:"url"`
 }
 
 // AcmeDnsConfig holds the config structure
@@ -14,6 +12,7 @@ type AcmeDnsConfig struct {
 	Database  dbsettings
 	API       httpapi
 	Logconfig logconfig
+	Smbind    smbindconfig
 }
 
 // Config file general section
@@ -34,23 +33,20 @@ type dbsettings struct {
 
 // API config
 type httpapi struct {
-	Domain              string `toml:"api_domain"`
-	IP                  string
-	DisableRegistration bool   `toml:"disable_registration"`
-	AutocertPort        string `toml:"autocert_port"`
-	Port                string `toml:"port"`
-	TLS                 string
-	TLSCertPrivkey      string `toml:"tls_cert_privkey"`
-	TLSCertFullchain    string `toml:"tls_cert_fullchain"`
-	ACMECacheDir        string `toml:"acme_cache_dir"`
-	NotificationEmail   string `toml:"notification_email"`
-	CorsOrigins         []string
-	UseHeader           bool   `toml:"use_header"`
-	HeaderName          string `toml:"header_name"`
-	HSTSEnabled         bool   `toml:"hsts_enabled"`
-	HSTSMaxAge          int    `toml:"hsts_max_age"`
-	HSTSIncludeSubDom   bool   `toml:"hsts_include_subdomains"`
-	HSTSPreload         bool   `toml:"hsts_preload"`
+	Domain            string `toml:"api_domain"`
+	IP                string
+	AutocertPort      string `toml:"autocert_port"`
+	Port              string `toml:"port"`
+	TLS               string
+	TLSCertPrivkey    string `toml:"tls_cert_privkey"`
+	TLSCertFullchain  string `toml:"tls_cert_fullchain"`
+	ACMECacheDir      string `toml:"acme_cache_dir"`
+	NotificationEmail string `toml:"notification_email"`
+	CorsOrigins       []string
+	HSTSEnabled       bool `toml:"hsts_enabled"`
+	HSTSMaxAge        int  `toml:"hsts_max_age"`
+	HSTSIncludeSubDom bool `toml:"hsts_include_subdomains"`
+	HSTSPreload       bool `toml:"hsts_preload"`
 }
 
 // Logging config
@@ -61,15 +57,7 @@ type logconfig struct {
 	Format  string `toml:"logformat"`
 }
 
-// ACMETxt is the default structure for the user controlled record
-type ACMETxt struct {
-	Username uuid.UUID
-	Password string
-	ACMETxtPost
-	AllowFrom Cidrslice
-}
-
-// ACMETxtPost holds the DNS part of the ACMETxt struct
+// ACMETxtPost holds the DNS part of an update request
 type ACMETxtPost struct {
 	Subdomain string `json:"subdomain"`
 	Value     string `json:"txt"`

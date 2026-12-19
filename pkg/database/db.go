@@ -3,7 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -13,9 +13,7 @@ import (
 	_ "github.com/glebarez/go-sqlite"
 	_ "github.com/lib/pq"
 
-	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"golang.org/x/crypto/bcrypt"
 
 	"github.com/joohoi/acme-dns/pkg/acmedns"
 )
@@ -48,14 +46,6 @@ var acmeTable = `
 		Name TEXT,
 		Value TEXT
 	);`
-
-var userTable = `
-	CREATE TABLE IF NOT EXISTS records(
-        Username TEXT UNIQUE NOT NULL PRIMARY KEY,
-        Password TEXT UNIQUE NOT NULL,
-        Subdomain TEXT UNIQUE NOT NULL,
-		AllowFrom TEXT
-    );`
 
 var txtTable = `
     CREATE TABLE IF NOT EXISTS txt(
@@ -125,7 +115,6 @@ func Init(config *acmedns.AcmeDnsConfig, logger *zap.SugaredLogger) (acmedns.Acm
 		versionString = "0"
 	}
 	_, _ = d.DB.Exec(acmeTable)
-	_, _ = d.DB.Exec(userTable)
 	if config.Database.Engine == "sqlite" {
 		_, _ = d.DB.Exec(txtTable)
 	} else {
@@ -135,6 +124,15 @@ func Init(config *acmedns.AcmeDnsConfig, logger *zap.SugaredLogger) (acmedns.Acm
 	// If everything is fine, handle db upgrade tasks
 	if err == nil {
 		err = d.checkDBUpgrades(versionString)
+	}
+	// The legacy records table was the credential store for the removed
+	// API-key auth. Drop it on every startup so no deployment keeps a copy
+	// of those credentials (idempotent; a no-op if it never existed).
+	if err == nil {
+		if _, derr := d.DB.Exec("DROP TABLE IF EXISTS records"); derr != nil {
+			d.Logger.Warnw("Could not drop legacy records table",
+				"error", derr.Error())
+		}
 	}
 	if err == nil {
 		if versionString == "0" {
@@ -167,7 +165,19 @@ func (d *acmednsdb) handleDBUpgrades(version int) error {
 }
 
 func (d *acmednsdb) handleDBUpgradeTo1() error {
-	var err error
+	// The records table (the legacy user-credential store) only exists on
+	// old databases. Fresh installs no longer create it and have nothing to
+	// migrate.
+	hasRecords, err := d.hasTable("records")
+	if err != nil {
+		return err
+	}
+	if !hasRecords {
+		// Fresh install: just record the new version.
+		_, err = d.DB.Exec("UPDATE acmedns SET Value='1' WHERE Name='db_version'")
+		return err
+	}
+
 	var subdomains []string
 	rows, err := d.DB.Query("SELECT Subdomain FROM records")
 	if err != nil {
@@ -188,7 +198,7 @@ func (d *acmednsdb) handleDBUpgradeTo1() error {
 	}
 	err = rows.Err()
 	if err != nil {
-		d.Logger.Errorw("Error in DB upgrade while inserting values",
+		d.Logger.Errorw("Error in DB upgrade while reading values",
 			"error", err.Error())
 		return err
 	}
@@ -204,113 +214,41 @@ func (d *acmednsdb) handleDBUpgradeTo1() error {
 	_, _ = tx.Exec("DELETE FROM txt")
 	for _, subdomain := range subdomains {
 		if subdomain != "" {
-			// Insert two rows for each subdomain to txt table
-			err = d.NewTXTValuesInTransaction(tx, subdomain)
-			if err != nil {
+			// Insert one row for each subdomain to txt table
+			if _, err = tx.Exec("INSERT INTO txt (Subdomain, LastUpdate) values($1, 0)", subdomain); err != nil {
 				d.Logger.Errorw("Error in DB upgrade while inserting values",
 					"error", err.Error())
 				return err
 			}
 		}
 	}
-	// SQLite doesn't support dropping columns
-	if d.Config.Database.Engine != "sqlite" {
-		_, _ = tx.Exec("ALTER TABLE records DROP COLUMN IF EXISTS Value")
-		_, _ = tx.Exec("ALTER TABLE records DROP COLUMN IF EXISTS LastActive")
+	// The records table was the credential store for the removed API-key
+	// auth; drop it now that its data has been migrated to txt.
+	if _, err = tx.Exec("DROP TABLE IF EXISTS records"); err != nil {
+		d.Logger.Errorw("Error in DB upgrade while dropping records table",
+			"error", err.Error())
+		return err
 	}
 	_, err = tx.Exec("UPDATE acmedns SET Value='1' WHERE Name='db_version'")
 	return err
 }
 
-// NewTXTValuesInTransaction creates two rows for subdomain to the txt table
-func (d *acmednsdb) NewTXTValuesInTransaction(tx *sql.Tx, subdomain string) error {
+// hasTable reports whether a table exists in the database.
+func (d *acmednsdb) hasTable(name string) (bool, error) {
+	var n string
 	var err error
-	instr := fmt.Sprintf("INSERT INTO txt (Subdomain, LastUpdate) values('%s', 0)", subdomain)
-	_, _ = tx.Exec(instr)
-	_, _ = tx.Exec(instr)
-	return err
-}
-
-func (d *acmednsdb) Register(afrom acmedns.Cidrslice) (acmedns.ACMETxt, error) {
-	d.Mutex.Lock()
-	defer d.Mutex.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), dbDefaultTimeout)
-	defer cancel()
-	var err error
-	tx, err := d.DB.BeginTx(ctx, nil)
-	// Rollback if errored, commit if not
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-			return
-		}
-		_ = tx.Commit()
-	}()
-	a := acmedns.NewACMETxt()
-	a.AllowFrom = acmedns.Cidrslice(afrom.ValidEntries())
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(a.Password), 10)
-	regSQL := `
-    INSERT INTO records(
-        Username,
-        Password,
-        Subdomain,
-		AllowFrom) 
-        values($1, $2, $3, $4)`
 	if d.Config.Database.Engine == "sqlite" {
-		regSQL = getSQLiteStmt(regSQL)
+		err = d.DB.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", name).Scan(&n)
+	} else {
+		err = d.DB.QueryRow("SELECT tablename FROM pg_catalog.pg_tables WHERE tablename=$1", name).Scan(&n)
 	}
-	sm, err := tx.PrepareContext(ctx, regSQL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		d.Logger.Errorw("Database error in prepare",
-			"error", err.Error())
-		return a, fmt.Errorf("failed to prepare registration statement: %w", err)
+		return false, err
 	}
-	defer sm.Close()
-	_, err = sm.ExecContext(ctx, a.Username.String(), passwordHash, a.Subdomain, a.AllowFrom.JSON())
-	if err == nil {
-		err = d.NewTXTValuesInTransaction(tx, a.Subdomain)
-	}
-	return a, err
-}
-
-func (d *acmednsdb) GetByUsername(u uuid.UUID) (acmedns.ACMETxt, error) {
-	d.Mutex.RLock()
-	defer d.Mutex.RUnlock()
-	ctx, cancel := context.WithTimeout(context.Background(), dbDefaultTimeout)
-	defer cancel()
-	var results []acmedns.ACMETxt
-	getSQL := `
-	SELECT Username, Password, Subdomain, AllowFrom
-	FROM records
-	WHERE Username=$1 LIMIT 1
-	`
-	if d.Config.Database.Engine == "sqlite" {
-		getSQL = getSQLiteStmt(getSQL)
-	}
-
-	sm, err := d.DB.PrepareContext(ctx, getSQL)
-	if err != nil {
-		return acmedns.ACMETxt{}, err
-	}
-	defer sm.Close()
-	rows, err := sm.QueryContext(ctx, u.String())
-	if err != nil {
-		return acmedns.ACMETxt{}, fmt.Errorf("failed to query user: %w", err)
-	}
-	defer rows.Close()
-
-	// It will only be one row though
-	for rows.Next() {
-		txt, err := d.getModelFromRow(rows)
-		if err != nil {
-			return acmedns.ACMETxt{}, err
-		}
-		results = append(results, txt)
-	}
-	if len(results) > 0 {
-		return results[0], nil
-	}
-	return acmedns.ACMETxt{}, fmt.Errorf("user not found: %s", u.String())
+	return true, nil
 }
 
 func (d *acmednsdb) GetTXTForDomain(domain string) ([]string, error) {
@@ -360,8 +298,7 @@ func (d *acmednsdb) Update(a acmedns.ACMETxtPost) error {
 
 	updSQL := `
 	UPDATE txt SET Value=$1, LastUpdate=$2
-	WHERE rowid=(
-		SELECT rowid FROM txt WHERE Subdomain=$3 ORDER BY LastUpdate LIMIT 1)
+	WHERE Subdomain=$3
 	`
 	if d.Config.Database.Engine == "sqlite" {
 		updSQL = getSQLiteStmt(updSQL)
@@ -372,34 +309,29 @@ func (d *acmednsdb) Update(a acmedns.ACMETxtPost) error {
 		return err
 	}
 	defer sm.Close()
-	_, err = sm.ExecContext(ctx, a.Value, timenow, a.Subdomain)
+	res, err := sm.ExecContext(ctx, a.Value, timenow, a.Subdomain)
 	if err != nil {
 		return err
 	}
-	return nil
-}
-
-func (d *acmednsdb) getModelFromRow(r *sql.Rows) (acmedns.ACMETxt, error) {
-	txt := acmedns.ACMETxt{}
-	afrom := ""
-	err := r.Scan(
-		&txt.Username,
-		&txt.Password,
-		&txt.Subdomain,
-		&afrom)
-	if err != nil {
-		d.Logger.Errorw("Row scan error",
-			"error", err.Error())
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		return nil
 	}
-
-	cslice := acmedns.Cidrslice{}
-	err = json.Unmarshal([]byte(afrom), &cslice)
-	if err != nil {
-		d.Logger.Errorw("JSON unmarshall error",
-			"error", err.Error())
+	// No row for this subdomain yet (registration no longer pre-creates
+	// records), so insert one.
+	insSQL := `
+	INSERT INTO txt (Subdomain, Value, LastUpdate) values($1, $2, $3)
+	`
+	if d.Config.Database.Engine == "sqlite" {
+		insSQL = getSQLiteStmt(insSQL)
 	}
-	txt.AllowFrom = cslice
-	return txt, err
+	ism, err := d.DB.PrepareContext(ctx, insSQL)
+	if err != nil {
+		return err
+	}
+	defer ism.Close()
+	_, err = ism.ExecContext(ctx, a.Subdomain, a.Value, timenow)
+	return err
 }
 
 func (d *acmednsdb) Close() {

@@ -10,7 +10,6 @@ import (
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"golang.org/x/crypto/bcrypt"
 )
 
 func fakeConfig() AcmeDnsConfig {
@@ -165,20 +164,20 @@ func TestReadConfigFallback(t *testing.T) {
 			Engine:     "dinosaur",
 			Connection: "roar",
 		},
+		Smbind: smbindconfig{
+			URL: "https://smbind.example.org/src/main.php",
+		},
 		API: httpapi{
-			Domain:              "",
-			IP:                  "0.0.0.0",
-			DisableRegistration: false,
-			AutocertPort:        "",
-			Port:                "443",
-			TLS:                 "none",
-			TLSCertPrivkey:      "/etc/tls/example.org/privkey.pem",
-			TLSCertFullchain:    "/etc/tls/example.org/fullchain.pem",
-			ACMECacheDir:        "api-certs",
-			NotificationEmail:   "",
-			CorsOrigins:         []string{"*"},
-			UseHeader:           true,
-			HeaderName:          "X-is-gonna-give-it-to-ya",
+			Domain:            "",
+			IP:                "0.0.0.0",
+			AutocertPort:      "",
+			Port:              "443",
+			TLS:               "none",
+			TLSCertPrivkey:    "/etc/tls/example.org/privkey.pem",
+			TLSCertFullchain:  "/etc/tls/example.org/fullchain.pem",
+			ACMECacheDir:      "api-certs",
+			NotificationEmail: "",
+			CorsOrigins:       []string{"*"},
 		},
 		Logconfig: logconfig{
 			Level:   "info",
@@ -265,17 +264,23 @@ func TestPrepareConfig(t *testing.T) {
 	}{
 		{AcmeDnsConfig{
 			Database: dbsettings{Engine: "whatever", Connection: "whatever_too"},
+			Smbind:   smbindconfig{URL: "https://smbind.example.org/src/main.php"},
 			API:      httpapi{TLS: ApiTlsProviderNone},
 		}, false},
 		{AcmeDnsConfig{Database: dbsettings{Engine: "", Connection: "whatever_too"},
-			API: httpapi{TLS: ApiTlsProviderNone},
+			Smbind: smbindconfig{URL: "https://smbind.example.org/src/main.php"},
+			API:    httpapi{TLS: ApiTlsProviderNone},
 		}, true},
 		{AcmeDnsConfig{Database: dbsettings{Engine: "whatever", Connection: ""},
-			API: httpapi{TLS: ApiTlsProviderNone},
+			Smbind: smbindconfig{URL: "https://smbind.example.org/src/main.php"},
+			API:    httpapi{TLS: ApiTlsProviderNone},
 		}, true},
 		{AcmeDnsConfig{
 			Database: dbsettings{Engine: "whatever", Connection: "whatever_too"},
 			API:      httpapi{TLS: "whatever"},
+		}, true},
+		{AcmeDnsConfig{Database: dbsettings{Engine: "whatever", Connection: "whatever_too"},
+			API: httpapi{TLS: ApiTlsProviderNone},
 		}, true},
 	} {
 		_, err := prepareConfig(test.input)
@@ -302,25 +307,6 @@ func TestSanitizeString(t *testing.T) {
 	} {
 		if SanitizeString(test.input) != test.expected {
 			t.Errorf("Expected SanitizeString to return %s for test %d, but got %s instead", test.expected, i, SanitizeString(test.input))
-		}
-	}
-}
-
-func TestCorrectPassword(t *testing.T) {
-	testPass, _ := bcrypt.GenerateFromPassword([]byte("nevergonnagiveyouup"), 10)
-	for i, test := range []struct {
-		input    string
-		expected bool
-	}{
-		{"abcd", false},
-		{"nevergonnagiveyouup", true},
-		{"@rstuvwxyz0123456789", false},
-	} {
-		if test.expected && !CorrectPassword(test.input, string(testPass)) {
-			t.Errorf("Expected CorrectPassword to return %t for test %d", test.expected, i)
-		}
-		if !test.expected && CorrectPassword(test.input, string(testPass)) {
-			t.Errorf("Expected CorrectPassword to return %t for test %d", test.expected, i)
 		}
 	}
 }

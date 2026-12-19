@@ -3,101 +3,105 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net"
+	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/julienschmidt/httprouter"
 
 	"github.com/joohoi/acme-dns/pkg/acmedns"
+	"github.com/joohoi/acme-dns/pkg/smbind"
 )
 
 type key int
 
-// ACMETxtKey is a context key for ACMETxt struct
+// ACMETxtKey is a context key for the ACMETxtPost struct
 const ACMETxtKey key = 0
 
-// Auth middleware for update request
+// Auth is the sole permission gate for update requests.
+//
+// The client must present smbind credentials via the X-Api-User /
+// X-Api-Key headers. The server logs in to the configured smbind
+// instance with those credentials and accepts the update only if smbind
+// reports that the user is allowed to modify the zone that the updated
+// subdomain belongs to. Every other credential mechanism (DB API keys,
+// IP allowlists, subdomain ownership) has been removed.
 func (a *AcmednsAPI) Auth(update httprouter.Handle) httprouter.Handle {
 	return func(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
-		postData := acmedns.ACMETxt{}
-		userOK := false
-		user, err := a.getUserFromRequest(r)
-		if err == nil {
-			if a.updateAllowedFromIP(r, user) {
-				dec := json.NewDecoder(r.Body)
-				err = dec.Decode(&postData)
-				if err != nil {
-					a.Logger.Errorw("Decoding error",
-						"error", "json_error")
-				}
-				if user.Subdomain == postData.Subdomain {
-					userOK = true
-				} else {
-					a.Logger.Errorw("Subdomain mismatch",
-						"error", "subdomain_mismatch",
-						"name", postData.Subdomain,
-						"expected", user.Subdomain)
-				}
-			} else {
-				a.Logger.Errorw("Update not allowed from IP",
-					"error", "ip_unauthorized")
-			}
-		} else {
-			a.Logger.Errorw("Error while trying to get user",
+		postData := acmedns.ACMETxtPost{}
+		if err := json.NewDecoder(r.Body).Decode(&postData); err != nil {
+			a.Logger.Errorw("Decoding error",
 				"error", err.Error())
+			respondUnauthorized(w, "bad_request")
+			return
 		}
-		if userOK {
-			// Set user info to the decoded ACMETxt object
-			postData.Username = user.Username
-			postData.Password = user.Password
-			// Set the ACMETxt struct to context to pull in from update function
-			ctx := context.WithValue(r.Context(), ACMETxtKey, postData)
-			update(w, r.WithContext(ctx), p)
-		} else {
+
+		smbindUser := r.Header.Get("X-Api-User")
+		smbindPass := r.Header.Get("X-Api-Key")
+		if smbindUser == "" || smbindPass == "" {
+			a.Logger.Errorw("Update rejected: missing smbind credentials",
+				"error", "missing_credentials",
+				"subdomain", postData.Subdomain)
+			respondUnauthorized(w, "missing_credentials")
+			return
+		}
+
+		allowed, status, msg := a.checkSmbindZonePermission(r.Context(), smbindUser, smbindPass, postData.Subdomain)
+		if !allowed {
+			a.Logger.Errorw("Update rejected: smbind permission check failed",
+				"error", msg,
+				"user", smbindUser,
+				"subdomain", postData.Subdomain)
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write(jsonError("forbidden"))
+			w.WriteHeader(status)
+			_, _ = w.Write(jsonError(msg))
+			return
 		}
+
+		// Set the decoded update to context to pull in from update function
+		ctx := context.WithValue(r.Context(), ACMETxtKey, postData)
+		update(w, r.WithContext(ctx), p)
 	}
 }
 
-func (a *AcmednsAPI) getUserFromRequest(r *http.Request) (acmedns.ACMETxt, error) {
-	uname := r.Header.Get("X-Api-User")
-	passwd := r.Header.Get("X-Api-Key")
-	username, err := getValidUsername(uname)
-	if err != nil {
-		return acmedns.ACMETxt{}, fmt.Errorf("invalid username: %s: %w", uname, err)
-	}
-	if validKey(passwd) {
-		dbuser, err := a.DB.GetByUsername(username)
-		if err != nil {
-			a.Logger.Errorw("Error while trying to get user",
-				"error", err.Error())
-			// To protect against timed side channel (never gonna give you up)
-			acmedns.CorrectPassword(passwd, "$2a$10$8JEFVNYYhLoBysjAxe2yBuXrkDojBQBkVpXEQgyQyjn43SvJ4vL36")
+// checkSmbindZonePermission verifies that the smbind user may modify the zone
+// containing subdomain. It returns (allowed, httpStatus, message).
+func (a *AcmednsAPI) checkSmbindZonePermission(ctx context.Context, user, pass, subdomain string) (bool, int, string) {
+	fullDomain := fullDomainFor(a.Config.General.Domain, subdomain)
 
-			return acmedns.ACMETxt{}, fmt.Errorf("invalid username: %s", uname)
-		}
-		if acmedns.CorrectPassword(passwd, dbuser.Password) {
-			return dbuser, nil
-		}
-		return acmedns.ACMETxt{}, fmt.Errorf("invalid password for user %s", uname)
+	client, err := smbind.New(a.Config.Smbind.URL, smbind.Credentials{Username: user, Password: pass}, nil)
+	if err != nil {
+		return false, http.StatusInternalServerError, "smbind_config_error"
 	}
-	return acmedns.ACMETxt{}, fmt.Errorf("invalid key for user %s", uname)
+	if err := client.Login(ctx); err != nil {
+		if errors.Is(err, smbind.ErrCredentialsRejected) {
+			return false, http.StatusUnauthorized, "invalid_smbind_credentials"
+		}
+		return false, http.StatusBadGateway, "smbind_unavailable"
+	}
+	zones, err := client.Zones(ctx)
+	if err != nil {
+		return false, http.StatusBadGateway, "smbind_unavailable"
+	}
+	if !smbind.CanModifyDomain(zones, fullDomain) {
+		return false, http.StatusForbidden, "zone_not_modifiable"
+	}
+	return true, 0, ""
 }
 
-func (a *AcmednsAPI) updateAllowedFromIP(r *http.Request, user acmedns.ACMETxt) bool {
-	if a.Config.API.UseHeader {
-		ips := getIPListFromHeader(r.Header.Get(a.Config.API.HeaderName))
-		return user.AllowedFromList(ips)
+// fullDomainFor builds the fully qualified name of an update subdomain under
+// the acme-dns domain.
+func fullDomainFor(domain, subdomain string) string {
+	domain = strings.TrimSuffix(domain, ".")
+	subdomain = strings.TrimSuffix(subdomain, ".")
+	if subdomain == "" {
+		return domain
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		a.Logger.Errorw("Error while parsing remote address",
-			"error", err.Error(),
-			"remoteaddr", r.RemoteAddr)
-		host = ""
-	}
-	return user.AllowedFrom(host)
+	return subdomain + "." + domain
+}
+
+func respondUnauthorized(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write(jsonError(msg))
 }

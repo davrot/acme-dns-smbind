@@ -251,27 +251,17 @@ func TestResolveTXT(t *testing.T) {
 	iServer, db, _ := setupDNS()
 	server := iServer.(*Nameserver)
 	var validTXT string
-	// acme-dns validation in pkg/api/util.go:validTXT expects exactly 43 chars for what looks like a token
-	// while our handler is more relaxed, the DB update in api_test might have influenced my thought
-	// Let's check why the test failed. Ah, "Received error from the server [REFUSED]"? No, "NXDOMAIN"?
-	// Wait, the failure was: "Test 0: Expected answer but got: Received error from the server [SERVFAIL]"
-	// Or was it? The log was truncated.
-	// Actually, the registration atxt.Value is NOT used for Update, it uses ACMETxtPost.
-	// ACMETxtPost.Value needs to be valid.
 
-	atxt, err := db.Register(acmedns.Cidrslice{})
-	if err != nil {
-		t.Errorf("Could not initiate db record: [%v]", err)
-		return
-	}
-
+	// Without registration, the first update for a subdomain creates its
+	// txt row via the upsert in Update.
+	subdomain := "abc123"
 	update := acmedns.ACMETxtPost{
-		Subdomain: atxt.Subdomain,
+		Subdomain: subdomain,
 		Value:     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // 43 chars
 	}
 	validTXT = update.Value
 
-	err = db.Update(update)
+	err := db.Update(update)
 	if err != nil {
 		t.Errorf("Could not update db record: [%v]", err)
 		return
@@ -283,8 +273,8 @@ func TestResolveTXT(t *testing.T) {
 		getAnswer   bool
 		validAnswer bool
 	}{
-		{atxt.Subdomain, validTXT, true, true},
-		{atxt.Subdomain, "invalid", true, false},
+		{subdomain, validTXT, true, true},
+		{subdomain, "invalid", true, false},
 		{"a097455b-52cc-4569-90c8-7a4b97c6eba8", validTXT, false, false},
 	} {
 		q := dns.Question{Name: dns.Fqdn(test.subDomain + ".auth.example.org"), Qtype: dns.TypeTXT, Qclass: dns.ClassINET}

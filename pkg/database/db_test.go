@@ -39,73 +39,76 @@ func fakeDB() acmedns.AcmednsDB {
 	return db
 }
 
-func TestRegisterNoCIDR(t *testing.T) {
-	// Register tests
+func TestUpdateCreatesMissingRow(t *testing.T) {
+	// Without registration, the first update for a subdomain must create
+	// its txt row (upsert).
 	DB := fakeDB()
-	_, err := DB.Register(acmedns.Cidrslice{})
+	validTXT := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: validTXT}); err != nil {
+		t.Errorf("Update failed, got error: [%v]", err)
+	}
+	got, err := DB.GetTXTForDomain("abc123")
 	if err != nil {
-		t.Errorf("Registration failed, got error [%v]", err)
+		t.Errorf("GetTXTForDomain failed, got error: [%v]", err)
+	}
+	if len(got) != 1 || got[0] != validTXT {
+		t.Errorf("Expected [ %q ] after first update, got [ %v ]", validTXT, got)
 	}
 }
 
-func TestRegisterMany(t *testing.T) {
+func TestUpdateOverwritesExistingRow(t *testing.T) {
 	DB := fakeDB()
-	for i, test := range []struct {
-		input  acmedns.Cidrslice
-		output acmedns.Cidrslice
-	}{
-		{acmedns.Cidrslice{"127.0.0.1/8", "8.8.8.8/32", "1.0.0.1/1"}, acmedns.Cidrslice{"127.0.0.1/8", "8.8.8.8/32", "1.0.0.1/1"}},
-		{acmedns.Cidrslice{"1.1.1./32", "1922.168.42.42/8", "1.1.1.1/33", "1.2.3.4/"}, acmedns.Cidrslice{}},
-		{acmedns.Cidrslice{"7.6.5.4/32", "invalid", "1.0.0.1/2"}, acmedns.Cidrslice{"7.6.5.4/32", "1.0.0.1/2"}},
-	} {
-		user, err := DB.Register(test.input)
-		if err != nil {
-			t.Errorf("Test %d: Got error from register method: [%v]", i, err)
-		}
-		res, err := DB.GetByUsername(user.Username)
-		if err != nil {
-			t.Errorf("Test %d: Got error when fetching username: [%v]", i, err)
-		}
-		if len(user.AllowFrom) != len(test.output) {
-			t.Errorf("Test %d: Expected to receive struct with [%d] entries in AllowFrom, but got [%d] records", i, len(test.output), len(user.AllowFrom))
-		}
-		if len(res.AllowFrom) != len(test.output) {
-			t.Errorf("Test %d: Expected to receive struct with [%d] entries in AllowFrom, but got [%d] records", i, len(test.output), len(res.AllowFrom))
-		}
+	txtval1 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	txtval2 := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
 
+	if err := DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: txtval1}); err != nil {
+		t.Errorf("Update failed, got error: [%v]", err)
+	}
+	if err := DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: txtval2}); err != nil {
+		t.Errorf("Update failed, got error: [%v]", err)
+	}
+	got, err := DB.GetTXTForDomain("abc123")
+	if err != nil {
+		t.Errorf("GetTXTForDomain failed, got error: [%v]", err)
+	}
+	if len(got) != 1 || got[0] != txtval2 {
+		t.Errorf("Expected [ %q ] after second update, got [ %v ]", txtval2, got)
 	}
 }
 
-func TestGetByUsername(t *testing.T) {
+func TestGetTXTForDomain(t *testing.T) {
 	DB := fakeDB()
-	// Create  reg to refer to
-	reg, err := DB.Register(acmedns.Cidrslice{})
+	txtval := "___validation_token_received_from_the_ca___"
+	if err := DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: txtval}); err != nil {
+		t.Errorf("Update failed, got error: [%v]", err)
+	}
+
+	domainSlice, err := DB.GetTXTForDomain("abc123")
 	if err != nil {
-		t.Errorf("Registration failed, got error [%v]", err)
+		t.Errorf("Could not get TXT for domain, got error [%v]", err)
+	}
+	if len(domainSlice) == 0 {
+		t.Errorf("No rows returned for GetTXTForDomain [abc123]")
+	}
+	found := false
+	for _, v := range domainSlice {
+		if v == txtval {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("No TXT value found for %q", txtval)
 	}
 
-	regUser, err := DB.GetByUsername(reg.Username)
-	if err != nil {
-		t.Errorf("Could not get test user, got error [%v]", err)
-	}
-
-	if reg.Username != regUser.Username {
-		t.Errorf("GetByUsername username [%q] did not match the original [%q]", regUser.Username, reg.Username)
-	}
-
-	if reg.Subdomain != regUser.Subdomain {
-		t.Errorf("GetByUsername subdomain [%q] did not match the original [%q]", regUser.Subdomain, reg.Subdomain)
-	}
-
-	// regUser password already is a bcrypt hash
-	if !acmedns.CorrectPassword(reg.Password, regUser.Password) {
-		t.Errorf("The password [%s] does not match the hash [%s]", reg.Password, regUser.Password)
+	// Not found
+	notfound, _ := DB.GetTXTForDomain("does-not-exist")
+	if len(notfound) > 0 {
+		t.Errorf("No records should be returned.")
 	}
 }
 
 func TestPrepareErrors(t *testing.T) {
 	DB := fakeDB()
-	reg, _ := DB.Register(acmedns.Cidrslice{})
 	tdb, err := sql.Open("testdb", "")
 	if err != nil {
 		t.Errorf("Got error: %v", err)
@@ -115,12 +118,12 @@ func TestPrepareErrors(t *testing.T) {
 	defer DB.SetBackend(oldDb)
 	defer testdb.Reset()
 
-	_, err = DB.GetByUsername(reg.Username)
+	_, err = DB.GetTXTForDomain("abc123")
 	if err == nil {
 		t.Errorf("Expected error, but didn't get one")
 	}
 
-	_, err = DB.GetTXTForDomain(reg.Subdomain)
+	err = DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
 	if err == nil {
 		t.Errorf("Expected error, but didn't get one")
 	}
@@ -128,13 +131,12 @@ func TestPrepareErrors(t *testing.T) {
 
 func TestQueryExecErrors(t *testing.T) {
 	DB := fakeDB()
-	reg, _ := DB.Register(acmedns.Cidrslice{})
 	testdb.SetExecWithArgsFunc(func(query string, args []driver.Value) (result driver.Result, err error) {
 		return testResult{1, 0}, errors.New("Prepared query error")
 	})
 
 	testdb.SetQueryWithArgsFunc(func(query string, args []driver.Value) (result driver.Rows, err error) {
-		columns := []string{"Username", "Password", "Subdomain", "Value", "LastActive"}
+		columns := []string{"Value"}
 		return testdb.RowsFromSlice(columns, [][]driver.Value{}), errors.New("Prepared query error")
 	})
 
@@ -149,38 +151,27 @@ func TestQueryExecErrors(t *testing.T) {
 	DB.SetBackend(tdb)
 	defer DB.SetBackend(oldDb)
 
-	_, err = DB.GetByUsername(reg.Username)
-	if err == nil {
-		t.Errorf("Expected error from exec, but got none")
-	}
-
-	_, err = DB.GetTXTForDomain(reg.Subdomain)
+	_, err = DB.GetTXTForDomain("abc123")
 	if err == nil {
 		t.Errorf("Expected error from exec in GetByDomain, but got none")
 	}
 
-	_, err = DB.Register(acmedns.Cidrslice{})
-	if err == nil {
-		t.Errorf("Expected error from exec in Register, but got none")
-	}
-	reg.Value = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-	err = DB.Update(reg.ACMETxtPost)
+	// The upsert insert must surface exec errors as well.
+	err = DB.Update(acmedns.ACMETxtPost{Subdomain: "abc123", Value: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"})
 	if err == nil {
 		t.Errorf("Expected error from exec in Update, but got none")
 	}
-
 }
 
 func TestQueryScanErrors(t *testing.T) {
 	DB := fakeDB()
-	reg, _ := DB.Register(acmedns.Cidrslice{})
 
 	testdb.SetExecWithArgsFunc(func(query string, args []driver.Value) (result driver.Result, err error) {
 		return testResult{1, 0}, errors.New("Prepared query error")
 	})
 
 	testdb.SetQueryWithArgsFunc(func(query string, args []driver.Value) (result driver.Rows, err error) {
-		columns := []string{"Only one"}
+		columns := []string{"Value", "Extra"}
 		resultrows := "this value"
 		return testdb.RowsFromCSVString(columns, resultrows), nil
 	})
@@ -195,7 +186,7 @@ func TestQueryScanErrors(t *testing.T) {
 	DB.SetBackend(tdb)
 	defer DB.SetBackend(oldDb)
 
-	_, err = DB.GetByUsername(reg.Username)
+	_, err = DB.GetTXTForDomain("abc123")
 	if err == nil {
 		t.Errorf("Expected error from scan in, but got none")
 	}
@@ -203,11 +194,10 @@ func TestQueryScanErrors(t *testing.T) {
 
 func TestBadDBValues(t *testing.T) {
 	DB := fakeDB()
-	reg, _ := DB.Register(acmedns.Cidrslice{})
 
 	testdb.SetQueryWithArgsFunc(func(query string, args []driver.Value) (result driver.Rows, err error) {
-		columns := []string{"Username", "Password", "Subdomain", "Value", "LastActive"}
-		resultrows := "invalid,invalid,invalid,invalid,"
+		columns := []string{"Value", "Extra"}
+		resultrows := "invalid,invalid"
 		return testdb.RowsFromCSVString(columns, resultrows), nil
 	})
 
@@ -221,89 +211,9 @@ func TestBadDBValues(t *testing.T) {
 	DB.SetBackend(tdb)
 	defer DB.SetBackend(oldDb)
 
-	_, err = DB.GetByUsername(reg.Username)
-	if err == nil {
-		t.Errorf("Expected error from scan in, but got none")
-	}
-
-	_, err = DB.GetTXTForDomain(reg.Subdomain)
+	_, err = DB.GetTXTForDomain("abc123")
 	if err == nil {
 		t.Errorf("Expected error from scan in GetByDomain, but got none")
-	}
-}
-
-func TestGetTXTForDomain(t *testing.T) {
-	DB := fakeDB()
-	// Create  reg to refer to
-	reg, err := DB.Register(acmedns.Cidrslice{})
-	if err != nil {
-		t.Errorf("Registration failed, got error [%v]", err)
-	}
-
-	txtval1 := "___validation_token_received_from_the_ca___"
-	txtval2 := "___validation_token_received_YEAH_the_ca___"
-
-	reg.Value = txtval1
-	_ = DB.Update(reg.ACMETxtPost)
-
-	reg.Value = txtval2
-	_ = DB.Update(reg.ACMETxtPost)
-
-	regDomainSlice, err := DB.GetTXTForDomain(reg.Subdomain)
-	if err != nil {
-		t.Errorf("Could not get test user, got error [%v]", err)
-	}
-	if len(regDomainSlice) == 0 {
-		t.Errorf("No rows returned for GetTXTForDomain [%s]", reg.Subdomain)
-	}
-
-	var val1found = false
-	var val2found = false
-	for _, v := range regDomainSlice {
-		if v == txtval1 {
-			val1found = true
-		}
-		if v == txtval2 {
-			val2found = true
-		}
-	}
-	if !val1found {
-		t.Errorf("No TXT value found for val1")
-	}
-	if !val2found {
-		t.Errorf("No TXT value found for val2")
-	}
-
-	// Not found
-	regNotfound, _ := DB.GetTXTForDomain("does-not-exist")
-	if len(regNotfound) > 0 {
-		t.Errorf("No records should be returned.")
-	}
-}
-
-func TestUpdate(t *testing.T) {
-	DB := fakeDB()
-	// Create  reg to refer to
-	reg, err := DB.Register(acmedns.Cidrslice{})
-	if err != nil {
-		t.Errorf("Registration failed, got error [%v]", err)
-	}
-
-	regUser, err := DB.GetByUsername(reg.Username)
-	if err != nil {
-		t.Errorf("Could not get test user, got error [%v]", err)
-	}
-
-	// Set new values (only TXT should be updated) (matches by username and subdomain)
-
-	validTXT := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-	regUser.Password = "nevergonnagiveyouup"
-	regUser.Value = validTXT
-
-	err = DB.Update(regUser.ACMETxtPost)
-	if err != nil {
-		t.Errorf("DB Update failed, got error: [%v]", err)
 	}
 }
 
@@ -321,4 +231,20 @@ func TestTXTSubdomainIndex(t *testing.T) {
 	if name != "idx_txt_subdomain" {
 		t.Errorf("Expected index name [idx_txt_subdomain], got [%s]", name)
 	}
+}
+
+func TestRecordsTableDropped(t *testing.T) {
+	// The legacy credential store must not survive a startup.
+	DB := fakeDB()
+	backend := DB.GetBackend()
+	var name string
+	err := backend.QueryRow(
+		"SELECT name FROM sqlite_master WHERE type='table' AND name='records'").Scan(&name)
+	if err == sql.ErrNoRows {
+		return // good: table does not exist
+	}
+	if err != nil {
+		t.Fatalf("unexpected error checking for records table: [%v]", err)
+	}
+	t.Errorf("legacy records table still exists after Init")
 }

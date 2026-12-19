@@ -11,8 +11,8 @@ import (
 func (a *AcmednsAPI) webUpdatePost(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 	var updStatus int
 	var upd []byte
-	// Get user
-	atxt, ok := r.Context().Value(ACMETxtKey).(acmedns.ACMETxt)
+	// Get update data
+	atxt, ok := r.Context().Value(ACMETxtKey).(acmedns.ACMETxtPost)
 	if !ok {
 		a.Logger.Errorw("Context error",
 			"error", "context")
@@ -35,7 +35,7 @@ func (a *AcmednsAPI) webUpdatePost(w http.ResponseWriter, r *http.Request, _ htt
 		updStatus = http.StatusBadRequest
 		upd = jsonError("bad_txt")
 	} else if validSubdomain(atxt.Subdomain) && validTXT(atxt.Value) {
-		err := a.DB.Update(atxt.ACMETxtPost)
+		err := a.DB.Update(atxt)
 		if err != nil {
 			a.Logger.Errorw("Error while trying to update record",
 				"error", err.Error())

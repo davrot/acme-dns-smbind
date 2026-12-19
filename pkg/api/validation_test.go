@@ -2,54 +2,7 @@ package api
 
 import (
 	"testing"
-
-	"github.com/joohoi/acme-dns/pkg/acmedns"
-
-	"github.com/google/uuid"
 )
-
-func TestGetValidUsername(t *testing.T) {
-	v1, _ := uuid.Parse("a097455b-52cc-4569-90c8-7a4b97c6eba8")
-	for i, test := range []struct {
-		uname     string
-		output    uuid.UUID
-		shouldErr bool
-	}{
-		{"a097455b-52cc-4569-90c8-7a4b97c6eba8", v1, false},
-		{"a-97455b-52cc-4569-90c8-7a4b97c6eba8", uuid.UUID{}, true},
-		{"", uuid.UUID{}, true},
-		{"&!#!25123!%!'%", uuid.UUID{}, true},
-	} {
-		ret, err := getValidUsername(test.uname)
-		if test.shouldErr && err == nil {
-			t.Errorf("Test %d: Expected error, but there was none", i)
-		}
-		if !test.shouldErr && err != nil {
-			t.Errorf("Test %d: Expected no error, but got [%v]", i, err)
-		}
-		if ret != test.output {
-			t.Errorf("Test %d: Expected return value %v, but got %v", i, test.output, ret)
-		}
-	}
-}
-
-func TestValidKey(t *testing.T) {
-	for i, test := range []struct {
-		key    string
-		output bool
-	}{
-		{"", false},
-		{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true},
-		{"aaaaaaaa-aaa-aaaaaa-aaaaaaaa-aaa_aacaaaa", true},
-		{"aaaaaaaa-aaa-aaaaaa#aaaaaaaa-aaa_aacaaaa", false},
-		{"aaaaaaaa-aaa-aaaaaa-aaaaaaaa-aaa_aacaaaaa", false},
-	} {
-		ret := validKey(test.key)
-		if ret != test.output {
-			t.Errorf("Test %d: Expected return value %t, but got %t", i, test.output, ret)
-		}
-	}
-}
 
 func TestGetValidSubdomain(t *testing.T) {
 	for i, test := range []struct {
@@ -88,48 +41,20 @@ func TestValidTXT(t *testing.T) {
 	}
 }
 
-func TestCorrectPassword(t *testing.T) {
+func TestFullDomainFor(t *testing.T) {
 	for i, test := range []struct {
-		pw     string
-		hash   string
-		output bool
+		domain    string
+		subdomain string
+		output    string
 	}{
-		{"PUrNTjU24JYNEOCeS2JcjaJGv1sinT80oV9--dpX",
-			"$2a$10$ldVoGU5yrdlbPzuPUbUfleVovGjaRelP9tql0IltVUJk778gf.2tu",
-			true},
-		{"PUrNTjU24JYNEOCeS2JcjaJGv1sinT80oV9--dpX",
-			"$2a$10$ldVoGU5yrdlbPzuPUbUfleVovGjaRelP9tql0IltVUJk778gf.2t",
-			false},
-		{"PUrNTjU24JYNEOCeS2JcjaJGv1sinT80oV9--dp",
-			"$2a$10$ldVoGU5yrdlbPzuPUbUfleVovGjaRelP9tql0IltVUJk778gf.2tu",
-			false},
-		{"", "", false},
+		{"auth.example.org", "abc123", "abc123.auth.example.org"},
+		{"auth.example.org.", "abc123", "abc123.auth.example.org"},
+		{"auth.example.org", "abc123.", "abc123.auth.example.org"},
+		{"auth.example.org", "", "auth.example.org"},
 	} {
-		ret := acmedns.CorrectPassword(test.pw, test.hash)
+		ret := fullDomainFor(test.domain, test.subdomain)
 		if ret != test.output {
-			t.Errorf("Test %d: Expected return value %t, but got %t", i, test.output, ret)
-		}
-	}
-}
-
-func TestGetValidCIDRMasks(t *testing.T) {
-	for i, test := range []struct {
-		input  acmedns.Cidrslice
-		output acmedns.Cidrslice
-	}{
-		{acmedns.Cidrslice{"10.0.0.1/24"}, acmedns.Cidrslice{"10.0.0.1/24"}},
-		{acmedns.Cidrslice{"invalid", "127.0.0.1/32"}, acmedns.Cidrslice{"127.0.0.1/32"}},
-		{acmedns.Cidrslice{"2002:c0a8::0/32", "8.8.8.8/32"}, acmedns.Cidrslice{"2002:c0a8::0/32", "8.8.8.8/32"}},
-	} {
-		ret := test.input.ValidEntries()
-		if len(ret) == len(test.output) {
-			for i, v := range ret {
-				if v != test.output[i] {
-					t.Errorf("Test %d: Expected %q but got %q", i, test.output, ret)
-				}
-			}
-		} else {
-			t.Errorf("Test %d: Expected %q but got %q", i, test.output, ret)
+			t.Errorf("Test %d: Expected %q, but got %q", i, test.output, ret)
 		}
 	}
 }

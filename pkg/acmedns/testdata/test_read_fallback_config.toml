@@ -14,9 +14,11 @@ debug = true
 engine = "dinosaur"
 connection = "roar"
 
+[smbind]
+url = "https://smbind.example.org/src/main.php"
+
 [api]
 ip = "0.0.0.0"
-disable_registration = false
 port = "443"
 tls = "none"
 tls_cert_privkey = "/etc/tls/example.org/privkey.pem"
@@ -26,8 +28,6 @@ notification_email = ""
 corsorigins = [
     "*"
 ]
-use_header = true
-header_name = "X-is-gonna-give-it-to-ya"
 
 [logconfig]
 loglevel = "info"

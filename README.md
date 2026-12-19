@@ -18,9 +18,8 @@ For longer explanation of the underlying issue and other proposed solutions, see
 - Simplified DNS server, serving your ACME DNS challenges (TXT)
 - Custom records (have your required A, AAAA, NS, etc. records served)
 - HTTP API automatically acquires and uses Let's Encrypt TLS certificate
-- Limit /update API endpoint access to specific CIDR mask(s), defined in the /register request
+- **smbind permission check**: every update must be presented with smbind user/password, and is only accepted when smbind reports that the user is allowed to modify the zone of the updated subdomain
 - Supports SQLite & PostgreSQL as DB backends
-- Rolling update of two TXT records to be able to answer to challenges for certificates that have both names: `yourdomain.tld` and `*.yourdomain.tld`, as both of the challenges point to the same subdomain.
 - Simple deployment (it's Go after all)
 
 ## Usage
@@ -29,51 +28,34 @@ A client application for acme-dns with support for Certbot authentication hooks 
 
 [![asciicast](https://asciinema.org/a/94903.png)](https://asciinema.org/a/94903)
 
-Using acme-dns is a three-step process (provided you already have the self-hosted server set up):
+Using acme-dns-smbind is a three-step process (provided you already have the self-hosted server set up):
 
-- Get credentials and unique subdomain (simple POST request to eg. https://auth.acme-dns.io/register)
-- Create a (ACME magic) CNAME record to your existing zone, pointing to the subdomain you got from the registration. (eg. `_acme-challenge.domainiwantcertfor.tld. CNAME a097455b-52cc-4569-90c8-7a4b97c6eba8.auth.example.org` )
-- Use your credentials to POST new DNS challenge values to an acme-dns server for the CA to validate from.
+- Choose an acme-dns subdomain label and make sure you have an smbind account that is allowed to modify the zone the subdomain maps to. The smbind user and password ARE the API credentials - the server does not issue any of its own.
+- Create a (ACME magic) CNAME record in your existing zone, pointing to the subdomain on the acme-dns domain. (eg. `_acme-challenge.domainiwantcertfor.tld. CNAME a097455b-52cc-4569-90c8-7a4b97c6eba8.auth.example.org` )
+- Use your smbind credentials to POST new DNS challenge values to the acme-dns server for the CA to validate from. The server checks against smbind on every update and declines the change when the credentials may not modify the zone.
 - Crontab and forget.
 
 ## API
 
-### Register endpoint
+### Permission model
 
-The method returns a new unique subdomain and credentials needed to update your record.
-Fulldomain is where you can point your own `_acme-challenge` subdomain CNAME record to.
-With the credentials, you can update the TXT response in the service to match the challenge token, later referred as \_\_\_validation\_token\_received\_from\_the\_ca\_\_\_, given out by the Certificate Authority.
+There is **no registration endpoint** and the server issues **no credentials**.
+The only credential mechanism is smbind:
 
-**Optional:**: You can POST JSON data to limit the `/update` requests to predefined source networks using CIDR notation.
+- The client presents its **smbind username and password** in the `X-Api-User` / `X-Api-Key` headers of every `POST /update`.
+- The server logs in to the configured smbind instance (`[smbind] url`) with those credentials.
+- The update is accepted **only** if smbind reports that the user is allowed to modify a zone that contains the updated subdomain (full domain = `<subdomain>.<general.domain>`).
 
-```POST /register```
+| Result | HTTP status | Body |
+|---|---|---|
+| Missing `X-Api-User`/`X-Api-Key` | 401 | `{"error": "missing_credentials"}` |
+| smbind rejects the credentials | 401 | `{"error": "invalid_smbind_credentials"}` |
+| smbind unreachable | 502 | `{"error": "smbind_unavailable"}` |
+| user cannot modify the zone | 403 | `{"error": "zone_not_modifiable"}` |
 
-#### OPTIONAL Example input
-```json
-{
-    "allowfrom": [
-        "192.168.100.1/24",
-        "1.2.3.4/32",
-        "2002:c0a8:2a00::0/40"
-    ]
-}
-```
+The server keeps **no per-subdomain ownership**: every user that may modify a given zone may write to any subdomain label. All users of the same zone share that zone's write access, mirroring smbind's own permission model.
 
-
-```Status: 201 Created```
-```json
-{
-    "allowfrom": [
-        "192.168.100.1/24",
-        "1.2.3.4/32",
-        "2002:c0a8:2a00::0/40"
-    ],
-    "fulldomain": "8e5700ea-a4bf-41c7-8a77-e990661dcc6a.auth.acme-dns.io",
-    "password": "htB9mR9DYgcu9bX_afHF62erXaH2TS7bg9KW3F7Z",
-    "subdomain": "8e5700ea-a4bf-41c7-8a77-e990661dcc6a",
-    "username": "c36f50e8-4632-44f0-83fe-e070fef28a10"
-}
-```
+The storage footprint is deliberately minimal: the server stores a single 43-character TXT value per subdomain and answers only TXT queries. Every other record it serves (A, AAAA, NS, SOA) comes from the static `records` configuration and is not user-writable.
 
 ### Update endpoint
 
@@ -84,8 +66,8 @@ The method allows you to update the TXT answer contents of your unique subdomain
 #### Required headers
 | Header name   | Description                                | Example                                               |
 | ------------- |--------------------------------------------|-------------------------------------------------------|
-| X-Api-User    | UUIDv4 username received from registration | `X-Api-User: c36f50e8-4632-44f0-83fe-e070fef28a10`    |
-| X-Api-Key     | Password received from registration        | `X-Api-Key: htB9mR9DYgcu9bX_afHF62erXaH2TS7bg9KW3F7Z` |
+| X-Api-User    | smbind username                             | `X-Api-User: jane.doe`                                |
+| X-Api-Key     | smbind password                             | `X-Api-Key: <smbind password>`                        |
 
 #### Example input
 ```json
@@ -204,17 +186,11 @@ You may want to test that acme-dns is working before using it for real queries.
 
 1) Confirm that DNS lookups for the acme-dns subdomain works as expected: `dig auth.example.org`.
 
-2) Call the `/register` API endpoint to register a test domain:
-```
-$ curl -X POST https://auth.example.org/register
-{"username":"eabcdb41-d89f-4580-826f-3e62e9755ef2","password":"pbAXVjlIOE01xbut7YnAbkhMQIkcwoHO0ek2j4Q0","fulldomain":"d420c923-bbd7-4056-ab64-c3ca54c9b3cf.auth.example.org","subdomain":"d420c923-bbd7-4056-ab64-c3ca54c9b3cf","allowfrom":[]}
-```
-
-3) Call the `/update` API endpoint to set a test TXT record. Pass the `username`, `password` and `subdomain` received from the `register` call performed above:
+2) Call the `/update` API endpoint to set a test TXT record. Pass a **smbind username** and **smbind password** that may modify the zone of the subdomain:
 ```
 $ curl -X POST \
-  -H "X-Api-User: eabcdb41-d89f-4580-826f-3e62e9755ef2" \
-  -H "X-Api-Key: pbAXVjlIOE01xbut7YnAbkhMQIkcwoHO0ek2j4Q0" \
+  -H "X-Api-User: jane.doe" \
+  -H "X-Api-Key: <smbind password>" \
   -d '{"subdomain": "d420c923-bbd7-4056-ab64-c3ca54c9b3cf", "txt": "___validation_token_received_from_the_ca___"}' \
   https://auth.example.org/update
 ```
@@ -225,7 +201,6 @@ Note: The `txt` field must be exactly 43 characters long, otherwise acme-dns wil
 ```
 $ dig -t txt @auth.example.org d420c923-bbd7-4056-ab64-c3ca54c9b3cf.auth.example.org
 ```
-
 ## Configuration
 
 ```bash
@@ -260,11 +235,15 @@ engine = "sqlite3"
 connection = "/var/lib/acme-dns/acme-dns.db"
 # connection = "postgres://user:password@localhost/acmedns_db"
 
+[smbind]
+# URL of the smbind DNS-administration endpoint (the main.php login page).
+# MANDATORY: every update request is checked against smbind - the presented
+# credentials must be allowed to modify the zone of the updated subdomain.
+url = "https://smbind.example.org/src/main.php"
+
 [api]
 # listen ip eg. 127.0.0.1
 ip = "0.0.0.0"
-# disable registration endpoint
-disable_registration = false
 # listen port, eg. 443 for default HTTPS
 port = "443"
 # possible values: "letsencrypt", "letsencryptstaging", "cert", "none"
@@ -280,10 +259,6 @@ notification_email = ""
 corsorigins = [
     "*"
 ]
-# use HTTP header to get the client ip
-use_header = false
-# header name to pull the ip address / list of ip addresses from
-header_name = "X-Forwarded-For"
 
 [logconfig]
 # logging level: "error", "warning", "info" or "debug"
