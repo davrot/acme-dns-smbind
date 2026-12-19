@@ -1,4 +1,4 @@
-FROM golang:alpine AS builder
+FROM golang:1.27-alpine AS builder
 LABEL maintainer="davrot@uni-bremen.de"
 
 WORKDIR /tmp/acme-dns-smbind
