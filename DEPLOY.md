@@ -37,16 +37,19 @@ All three compose files declare `acme-network` as `external: true`, so it must e
 BIND must publish port 53, and how it binds depends on what **unbound** (the host's local
 recursive resolver) is doing. **Pick one and keep repo + server consistent:**
 
-| | `0.0.0.0:53` | **Option B: `<public-ip>:53`** (repo default) |
+| | **`0.0.0.0:53`** (repo default — chosen here) | Option B: `<public-ip>:53` |
 |---|---|---|
 | Binds | every host interface | the host's public IP only |
 | unbound on `127.0.0.1:53` | **conflicts** — unbound must be stopped/moved | **no conflict** — different addresses, both work |
 | Keeps local DNSSEC resolver | no | yes |
 | Use when | you don't need unbound | you want to keep unbound |
 
-The repo ships **Option B** with the placeholder public IP `134.102.23.170` — replace it with
-the actual host public IP (or set `IMAGE`/ports to suit). If a server is running `0.0.0.0:53`,
-either align its `bind/compose.yaml` with the repo or flip the repo to match.
+**Decision for this deployment: `0.0.0.0:53`.** The host's local unbound resolver is
+disabled (and `/etc/resolv.conf` points straight at the university NS), so nothing holds
+`127.0.0.1:53` to conflict with BIND, and the public IP may be NAT'd (not directly
+bindable). BIND therefore publishes on all interfaces. External reachability of the zone
+is still governed by ufw allowing :53 and the parent-zone delegation pointing at this host
+(bootstrap steps below) — not by the 0.0.0.0-vs-public-IP choice itself.
 
 ## Bootstrap order
 
