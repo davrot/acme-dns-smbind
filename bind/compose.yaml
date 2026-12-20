@@ -24,10 +24,13 @@ services:
       - "bind_cache:/var/cache/bind"
       - "bind_log:/var/log/named"
     ports:
-      # Bind BIND to the docker-network IP only. The host firewall must NOT
-      # forward 0.0.0.0:53 to this container - only 172.30.0.4:53.
-      - "172.30.0.4:53:53/tcp"
-      - "172.30.0.4:53:53/udp"
+      # Option B: unbound keeps the loopback resolver (127.0.0.1:53 / [::1]:53)
+      # and BIND publishes on the host's PUBLIC IP only. Different addresses, so
+      # no port-53 conflict. Docker DNATs host 134.102.23.170:53 -> the BIND
+      # container (172.30.0.4:53), which named.conf listens on.
+      # Replace 134.102.23.170 with this host's public IP.
+      - "134.102.23.170:53:53/tcp"
+      - "134.102.23.170:53:53/udp"
     networks:
       acme-network:
         ipv4_address: 172.30.0.4
