@@ -285,6 +285,10 @@ $ dig +dnssec zfn.uni-bremen.de A
 
 ## Deployment (operator, ZFN)
 
+> **Running the docker-compose stack?** See [DEPLOY.md](DEPLOY.md) for the three-service
+> layout (nginx / acmedns / bind), the static IP plan, the port-53 binding decision
+> (`0.0.0.0` vs Option B), bootstrap order and ufw rules.
+
 1) **Create the delegation and the smbind zone** (the "For the DNS admin (uni-bremen.de
    zone)" section above has the exact records — NS + glue, **no DS** — and
    [DNS records to set up](#dns-records-to-set-up) the rest):
