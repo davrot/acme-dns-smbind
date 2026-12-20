@@ -1,13 +1,17 @@
-# Root compose: wires the three services onto the shared acme-network.
+# Root compose: wires the services onto the shared acme-network.
 #
 #   nginx    172.30.0.2   - terminates 80/443, reverse-proxies the API to acmedns
 #   acmedns  172.30.0.3   - the acme-dns-smbind server (source of truth)
-#   bind     172.30.0.4   - hardened authoritative-only front, forwards the
-#                            delegated zone to acmedns (see bind/named.conf)
+#   dnsdist  172.30.0.4   - hardened DNS front (ACL, QPS limit, query log,
+#                            health checks); forwards the delegated zone to
+#                            acmedns (see dnsdist/dnsdist.conf)
 #
 # The parent zone (uni-bremen.de) must carry NS delegation for
-# acme.neuro.uni-bremen.de pointing at this server; BIND answers authoritatively
-# for that zone by forwarding to acmedns.
+# acme.neuro.uni-bremen.de pointing at this server; dnsdist answers for that
+# zone by forwarding to acmedns.
+#
+# The optional BIND 9 front (bind/) is an alternative to dnsdist - wire in
+# exactly ONE public DNS front at a time (they both want host :53 and .4).
 #
 # Deploy with:  docker compose up -d
 
@@ -22,10 +26,15 @@ services:
       file: ./acmedns/compose.yaml
       service: acmedns
 
-  bind:
+  dnsdist:
     extends:
-      file: ./bind/compose.yaml
-      service: bind
+      file: ./dnsdist/compose.yaml
+      service: dnsdist
+
+#  bind:
+#    extends:
+#      file: ./bind/compose.yaml
+#      service: bind
 
 networks:
   acme-network:

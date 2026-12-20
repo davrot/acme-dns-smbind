@@ -330,47 +330,61 @@ $ dig +dnssec zfn.uni-bremen.de A
 7) Tell the people on the web servers to follow the
    [client README](https://github.com/davrot/acme-dns-client) (register + certbot dns-01).
 
-## Hardened DNS front (optional): BIND in front of acme-dns
+## Hardened DNS front: dnsdist in front of acme-dns
 
-For a permanent, internet-facing deployment you can put a hardened, authoritative-only
-**BIND 9** in front of the acme-dns container, so the internet never talks to the Go
-server directly:
+For a permanent, internet-facing deployment a hardened DNS front sits in front of the
+acme-dns container, so the internet never talks to the Go server directly. The front
+currently in use is **dnsdist** (PowerDNS); an equivalent **BIND 9** front is kept in
+`bind/` as an alternative. Wire in exactly **one** at a time — both want host :53 and
+network slot `.4`.
 
-- **BIND is authoritative-only** (`recursion no`) and serves *only* the delegated
-  acme-dns zone, forwarding every query to the acme-dns container
-  (`forwarders { <acmedns IP>; }`). It is therefore not an open resolver and adds no
-  new attack surface — it is a hardened, rate-limited, observable face.
-- **Query-rate limiting** (`rate-limit { responses-per-second 20; ... }`) blunts floods
-  and noisy-neighbor abuse before they reach acme-dns.
-- The **acme-dns container's port 53 is no longer published** to the host; only BIND's is.
+**dnsdist** (the current front) is a purpose-built DNS front:
+
+- **Zone filter**: everything outside the delegated acme-dns zone is REFUSED
+  (`NotRule(SuffixMatchNodeRule(...))`), and ANY queries are refused (amplification fodder).
+- **Per-source-IP QPS limit** (`MaxQPSIPRule(20)` + `DropAction()`) blunts floods and
+  noisy-neighbor abuse before they reach acme-dns.
+- **Query logging** to `/var/log/dnsdist/queries.log` (text, appended, unbuffered).
+- **Backend health check**: dnsdist sends an SOA query for the zone apex every second
+  (`mustResolve = true`) and marks acme-dns down while it answers
+  NXDOMAIN/SERVFAIL/REFUSED — clients never see a half-dead chain.
+- The **acme-dns container's port 53 is not published** to the host; only dnsdist's is.
 
 Files (in `/docker/compose` on the server):
 
-- `bind/named.conf` — the BIND config (recursion off, rate-limit, forward zone)
-- `bind/compose.yaml` — the BIND service (image `internetsystemsconsortium/bind9:9.20`)
-- `compose.yaml` — root compose wiring nginx + acmedns + bind onto `acme-network`
+- `dnsdist/dnsdist.conf` — the rule chain (zone filter, ANY refusal, QPS limit, logging)
+- `dnsdist/compose.yaml` — the dnsdist service (image `powerdns/dnsdist-21`)
+- `compose.yaml` — root compose wiring nginx + acmedns + dnsdist onto `acme-network`
 
-IP plan used here: nginx `172.30.0.2`, acmedns `172.30.0.3`, bind `172.30.0.4`.
-Adjust the container IPs / forwarder in `bind/named.conf` if your subnet differs.
+IP plan used here: nginx `172.30.0.2`, acmedns `172.30.0.3`, dnsdist `172.30.0.4`.
+Adjust the container IPs / backend address in `dnsdist/dnsdist.conf` if your subnet differs.
 
 Deploy:
 
 ```
-docker compose up -d            # brings up nginx + acmedns + bind
+docker compose up -d            # brings up nginx + acmedns + dnsdist
 ```
 
 Then:
 
 - The **parent zone delegation** (`acme.neuro.uni-bremen.de` NS + glue, no DS) must point at
-  the host's public IP, and the host firewall must forward external port 53 to the BIND
+  the host's public IP, and the host firewall must forward external port 53 to the front
   container's address (e.g. `172.30.0.4`), **not** to acme-dns directly.
-- Verify the chain: `dig @<public IP> acme.neuro.uni-bremen.de SOA +short` should return the
-  zone's SOA (served by acme-dns through BIND), and a query for an external name should be
-  REFUSED by BIND.
+- Verify the chain: `dig @<public IP> acme.neuro.uni-bremen.de SOA` should return NOERROR
+  (served by acme-dns through dnsdist), and a query for an external name should be
+  REFUSED by dnsdist.
+
+The **BIND 9 alternative** (`bind/named.conf` + `bind/compose.yaml`, image
+`internetsystemsconsortium/bind9:9.20`) does the same job with `recursion no`, a
+`rate-limit` block and a `type forward` zone. Note the BIND gotchas recorded in
+[DEPLOY.md](DEPLOY.md#gotchas-learned-the-hard-way): a config edit does **not** reach a
+running named (restart the container), and `dig ... || exit 1` healthchecks pass on
+REFUSED.
 
 This is **optional hardening for the production deployment** — it is not required for the
-functioning of acme-dns itself, and it adds one more component to operate (a SPOF: if BIND
-down, all challenges fail). Run it when the service graduates from test to permanent.
+functioning of acme-dns itself, and it adds one more component to operate (a SPOF: if the
+front is down, all challenges fail). Run it when the service graduates from test to
+permanent.
 
 ## Usage (web server side)
 

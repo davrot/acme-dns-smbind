@@ -1,0 +1,51 @@
+# dnsdist front for the delegated acme-dns zone.
+#
+# dnsdist (PowerDNS) is a purpose-built DNS front: ACLs, per-source QPS
+# limiting, query logging and backend health checks - without the BIND
+# config surface. It replaces the optional BIND 9 front (bind/) for this
+# deployment; both live in the repo, only one is wired into the root
+# compose.yaml at a time.
+#
+# Image: powerdns/dnsdist-21 (official PowerDNS dnsdist).
+# Mount this config at /etc/dnsdist/dnsdist.conf (see dnsdist.conf).
+#
+# Deploy with:  docker compose -f dnsdist/compose.yaml up -d
+# (dnsdist/ is a sibling of acmedns/ and nginx/ in /docker/compose)
+
+services:
+  dnsdist:
+    image: powerdns/dnsdist-21:latest
+    container_name: dnsdist
+    restart: always
+    volumes:
+      - "./dnsdist.conf:/etc/dnsdist/dnsdist.conf:ro"
+      - "./log:/var/log/dnsdist"
+    ports:
+      # 0.0.0.0:53 - dnsdist publishes on every host interface. Chosen because
+      # the host's local unbound resolver is disabled (so nothing holds
+      # 127.0.0.1:53 to conflict with) and the public IP may be NAT'd (not
+      # directly bindable). External reachability of the zone still depends on
+      # ufw allowing :53 and the parent-zone delegation pointing at this host
+      # - see DEPLOY.md.
+      - "0.0.0.0:53:53/tcp"
+      - "0.0.0.0:53:53/udp"
+    networks:
+      acme-network:
+        # Same slot the BIND front used (.4) - only ONE of the two fronts may
+        # run at a time, otherwise two containers claim .4 and the host :53.
+        ipv4_address: 172.30.0.4
+
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+networks:
+  acme-network:
+    external: true
