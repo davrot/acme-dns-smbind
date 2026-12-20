@@ -37,7 +37,9 @@ services:
     healthcheck:
       # dig is present in the image; prove the whole chain (BIND -> acme-dns)
       # is up by fetching the SOA of the forwarded zone.
-      test: ["CMD-SHELL", "dig @127.0.0.1 acme.neuro.uni-bremen.de SOA +short || exit 1"]
+      # NOTE: `dig ... || exit 1` is NOT enough - dig exits 0 on any valid
+      # response, including REFUSED. Grep for the actual status instead.
+      test: ["CMD-SHELL", "dig @127.0.0.1 acme.neuro.uni-bremen.de SOA +time=2 +tries=1 | grep -q 'status: NOERROR' || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 5
